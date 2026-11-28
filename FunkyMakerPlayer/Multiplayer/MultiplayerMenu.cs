@@ -1305,7 +1305,6 @@ namespace FunkyMakerPlayer.Multiplayer
                     {
                         settings.ChartOnlyMode = !settings.ChartOnlyMode;
                         RoomClient.Instance.OnChartOnlyModeChanged();
-                        if (NetworkManager.Instance.IsConnected) ResendProfile(); // tells the server to send chartonly variant
                     }
                     break;
             }

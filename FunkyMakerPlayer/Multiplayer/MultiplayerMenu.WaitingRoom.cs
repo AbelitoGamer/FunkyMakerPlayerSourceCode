@@ -214,7 +214,6 @@ namespace FunkyMakerPlayer.Multiplayer
             settings.ChartOnlyMode = !settings.ChartOnlyMode;
             settings.Save();
             Room.OnChartOnlyModeChanged();
-            if (NetworkManager.Instance.IsConnected) ResendProfile();
             ShowInfo(settings.ChartOnlyMode
                 ? "Chart Only ON: FNF matches load & download only chart + music (no sprites)."
                 : "Chart Only OFF: FNF matches load full sprites & stage.", 3.5f);

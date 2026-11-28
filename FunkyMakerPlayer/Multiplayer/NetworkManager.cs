@@ -577,8 +577,21 @@ namespace FunkyMakerPlayer.Multiplayer
             });
         }
 
-        /// <summary>Sends the (changed) color / account again (after logging in or out the same connection switches).</summary>
-        public void ResendProfile() => Call<HelloResult>("Hello", new object?[] { BuildHello() }, r => { if (r.Ok) ApplyHelloAccount(r); });
+        /// <summary>Sends the (changed) profile / preferences again (color, Discord session, OsuSkipVideo, FnfChartOnly).</summary>
+        public void ResendProfile(Action? onComplete = null) => Call<HelloResult>(
+            "Hello",
+            new object?[] { BuildHello() },
+            r =>
+            {
+                if (r.Ok)
+                {
+                    SupportsChunkedUpload = r.SupportsChunkedUpload;
+                    SupportsFnfChartOnly = r.SupportsFnfChartOnly;
+                    ApplyHelloAccount(r);
+                }
+                onComplete?.Invoke();
+            },
+            onComplete != null ? _ => onComplete() : null);
 
         /// <summary>
         /// Game thread: who the server says this connection is. A refreshed token is saved; a refused

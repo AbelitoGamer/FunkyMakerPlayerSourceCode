@@ -623,20 +623,42 @@ namespace FunkyMakerPlayer.Multiplayer.Rooms
         public void OnChartOnlyModeChanged()
         {
             var song = CurrentSong;
+            if (InRoom && song != null && song.Source == Protocol.SourceLocal && song.Kind == Protocol.KindFnf)
+            {
+                bool chartOnly = MultiplayerSettings.Instance.ChartOnlyMode;
+                bool hasFull = LocalByHash(song.Hash) is { } local && File.Exists(local.FullPath);
+                if (!hasFull)
+                {
+                    bool incompatibleReady = LevelState == Protocol.LevelReady &&
+                        (!chartOnly || !File.Exists(ChartOnlyCachePath(song.Hash)));
+                    if (incompatibleReady || LevelState is Protocol.LevelDownloading or Protocol.LevelFailed)
+                    {
+                        // Cancel any in-flight transfer of the previous variant immediately so we stop
+                        // saving the wrong package while Hello propagates to the server.
+                        _transferCts?.Cancel();
+                        LevelPath = null;
+                        LevelError = "";
+                        LevelProgress = 0f;
+                        LevelState = Protocol.LevelMissing;
+                    }
+                }
+                EnsureSongLevel();
+            }
+
+            if (Net.IsConnected)
+                Net.ResendProfile(RefreshSongVariantAfterProfileChange);
+        }
+
+        private void RefreshSongVariantAfterProfileChange()
+        {
+            var song = CurrentSong;
             if (!InRoom || song == null || song.Source != Protocol.SourceLocal || song.Kind != Protocol.KindFnf)
                 return;
-
-            bool chartOnly = MultiplayerSettings.Instance.ChartOnlyMode;
-            bool hasFull = LocalByHash(song.Hash) is { } local && File.Exists(local.FullPath);
-            if (!hasFull && ((!chartOnly && LevelState == Protocol.LevelReady) || LevelState == Protocol.LevelDownloading))
-            {
-                // Switched mode while holding only chart-only or downloading the previous variant: re-request.
-                _transferCts?.Cancel();
-                LevelPath = null;
-                LevelState = Protocol.LevelMissing;
-                LevelProgress = 0f;
-            }
             EnsureSongLevel();
+            // Explicitly re-request after Hello updated FnfChartOnly on the server so it switches
+            // pending transfers from full <-> chartonly instead of keeping the old variant.
+            if (LevelState == Protocol.LevelMissing)
+                ReportLevel(Protocol.LevelMissing, 0f);
         }
 
         /// <summary>0-1 while you upload the round's level for the room (osu! / chartonly: also while packing = 0), else -1.</summary>
@@ -751,6 +773,11 @@ namespace FunkyMakerPlayer.Multiplayer.Rooms
                 try
                 {
                     string got = await LevelTransferClient.DownloadAsync(t, part, progress, cts.Token);
+                    if (cts.IsCancellationRequested)
+                    {
+                        try { if (File.Exists(part)) File.Delete(part); } catch { }
+                        return;
+                    }
                     string expected = t.FileHash.Length > 0 ? t.FileHash : t.Hash;
                     if (!string.Equals(got, expected, StringComparison.OrdinalIgnoreCase))
                         throw new IOException("The downloaded file doesn't match the level (hash check failed).");
@@ -764,6 +791,7 @@ namespace FunkyMakerPlayer.Multiplayer.Rooms
                         File.Move(part, finalChartPath);
                         Net.Post(() =>
                         {
+                            if (cts.IsCancellationRequested) return;
                             Net.Send("CompleteDownload", t.TransferId, true, null);
                             if (_songHash == t.Hash && MultiplayerSettings.Instance.ChartOnlyMode)
                             {
@@ -816,6 +844,7 @@ namespace FunkyMakerPlayer.Multiplayer.Rooms
                     }
                     Net.Post(() =>
                     {
+                        if (cts.IsCancellationRequested) return;
                         _localByHash[got] = level;
                         Net.Send("CompleteDownload", t.TransferId, true, null);
                         if (_songHash == got)
