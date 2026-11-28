@@ -68,6 +68,19 @@ namespace FunkyMakerPlayer.Multiplayer
 
         public const string ProfileEnvironmentVariable = "FUNKYMAKER_MP_PROFILE";
 
+        /// <summary>See <see cref="PendingLogin"/>. Token + Account are set once Discord answered (waiting for "is this you?").</summary>
+        public sealed class PendingDiscordLogin
+        {
+            public string Server { get; set; } = "";
+            public string LoginId { get; set; } = "";
+            public string PollKey { get; set; } = "";
+            public string Url { get; set; } = "";
+            public DateTime ExpiresUtc { get; set; }
+            public int IntervalSeconds { get; set; } = 2;
+            public string Token { get; set; } = "";
+            public Rooms.AccountInfo? Account { get; set; }
+        }
+
         // ══════════════════════════════════════════════════════════════════════
         // Category 2: User Configuration
         // ══════════════════════════════════════════════════════════════════════
@@ -91,6 +104,13 @@ namespace FunkyMakerPlayer.Multiplayer
         public string AccountName { get; set; } = "";
         public string AccountDiscordName { get; set; } = "";
         public string AccountAvatar { get; set; } = "";
+
+        /// <summary>
+        /// A Discord login still in progress (null = none). Saved so the game can pick it up again
+        /// when Android closes it while the player is on Discord's page in the browser
+        /// (<see cref="DiscordLogin.ResumeSaved"/>).
+        /// </summary>
+        public PendingDiscordLogin? PendingLogin { get; set; }
 
         [System.Text.Json.Serialization.JsonIgnore]
         public bool IsLoggedIn => !string.IsNullOrEmpty(SessionToken) && !string.IsNullOrEmpty(AccountId);

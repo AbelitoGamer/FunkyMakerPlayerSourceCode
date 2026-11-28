@@ -569,6 +569,10 @@ namespace FunkyMakerPlayer.Multiplayer
             // Update mouse hover detection
             UpdateMouseHover(mouse);
 
+            // A login picked up from an earlier run (DiscordLogin.ResumeSaved) shows its window here.
+            if (!_loginDialogOpen && DiscordLogin.Instance.Busy && !MultiplayerSettings.Instance.IsLoggedIn)
+                OpenLoginDialog();
+
             // The Discord login window takes all input while it's open.
             if (_loginDialogOpen)
             {

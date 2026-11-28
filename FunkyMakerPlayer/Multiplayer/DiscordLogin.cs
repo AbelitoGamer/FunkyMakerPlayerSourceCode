@@ -80,6 +80,57 @@ public sealed class DiscordLogin
         LoginUrl = "";
         PendingAccount = null;
         _pendingToken = "";
+        ForgetSaved();
+    }
+
+    private bool _resumeChecked;
+
+    /// <summary>
+    /// Picks up a login saved by an earlier run (Android can close the game while the player is on
+    /// Discord's page). Called every frame; only the first call does anything. A login that already got
+    /// its answer goes straight back to "is this you?"; one still waiting polls again.
+    /// The multiplayer menu opens the login window for it.
+    /// </summary>
+    public void ResumeSaved()
+    {
+        if (_resumeChecked) return;
+        _resumeChecked = true;
+        var settings = MultiplayerSettings.Instance;
+        var saved = settings.PendingLogin;
+        if (saved == null) return;
+        if (settings.IsLoggedIn || saved.Server != NetworkManager.Instance.ServerUrl || string.IsNullOrEmpty(saved.LoginId))
+        {
+            ForgetSaved();
+            return;
+        }
+        if (saved.Account != null && saved.Token.Length > 0)
+        {
+            Console.WriteLine("[Discord] Resuming a login that waits for confirmation");
+            PendingAccount = saved.Account;
+            _pendingToken = saved.Token;
+            State = LoginState.Confirming;
+            return;
+        }
+        if (saved.ExpiresUtc <= DateTime.UtcNow)
+        {
+            ForgetSaved();
+            return;
+        }
+        Console.WriteLine("[Discord] Resuming a login in progress");
+        var cts = _cts = new CancellationTokenSource();
+        State = LoginState.Waiting;
+        LoginUrl = saved.Url;
+        Message = "Approve the login on Discord, then come back here.";
+        _ = Task.Run(() => PollAsync(saved.Server, saved.LoginId, saved.PollKey, saved.ExpiresUtc,
+            TimeSpan.FromSeconds(Math.Clamp(saved.IntervalSeconds, 1, 10)), cts.Token));
+    }
+
+    private static void ForgetSaved()
+    {
+        var settings = MultiplayerSettings.Instance;
+        if (settings.PendingLogin == null) return;
+        settings.PendingLogin = null;
+        settings.Save();
     }
 
     /// <summary>"Yes, that's me": saves the session and the open connection becomes this account.</summary>
@@ -131,10 +182,21 @@ public sealed class DiscordLogin
                 return;
             }
 
-            bool opened = PlatformShare.OpenUrl(start.Url);
+            var deadline = DateTime.UtcNow.AddSeconds(Math.Clamp(start.ExpiresIn, 60, 900));
+            int intervalSeconds = Math.Clamp(start.Interval, 1, 10);
+            var saved = new MultiplayerSettings.PendingDiscordLogin
+            {
+                Server = server, LoginId = start.LoginId, PollKey = start.PollKey, Url = start.Url,
+                ExpiresUtc = deadline, IntervalSeconds = intervalSeconds,
+            };
             NetworkManager.Instance.Post(() =>
             {
                 if (ct.IsCancellationRequested) return;
+                // Saved before the browser opens (same game-thread step): Android may close the game
+                // while the player is on Discord's page.
+                MultiplayerSettings.Instance.PendingLogin = saved;
+                MultiplayerSettings.Instance.Save();
+                bool opened = PlatformShare.OpenUrl(start.Url);
                 State = LoginState.Waiting;
                 LoginUrl = start.Url;
                 Message = opened
@@ -142,15 +204,28 @@ public sealed class DiscordLogin
                     : "Couldn't open the browser. Open the link below to log in.";
             });
 
-            var deadline = DateTime.UtcNow.AddSeconds(Math.Clamp(start.ExpiresIn, 60, 900));
-            var interval = TimeSpan.FromSeconds(Math.Clamp(start.Interval, 1, 10));
+            await PollAsync(server, start.LoginId, start.PollKey, deadline, TimeSpan.FromSeconds(intervalSeconds), ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[Discord] Login failed: {ex.Message}");
+            Fail(ct, "Couldn't reach the server. Check your connection and try again.");
+        }
+    }
+
+    /// <summary>Asks the server every few seconds whether the player approved on Discord.</summary>
+    private async Task PollAsync(string server, string loginId, string pollKey, DateTime deadline, TimeSpan interval, CancellationToken ct)
+    {
+        try
+        {
             while (DateTime.UtcNow < deadline)
             {
                 await Task.Delay(interval, ct).ConfigureAwait(false);
                 PollResponse? poll;
                 try
                 {
-                    using var res = await Http.PostAsJsonAsync($"{server}/api/auth/poll", new { loginId = start.LoginId, pollKey = start.PollKey }, ct).ConfigureAwait(false);
+                    using var res = await Http.PostAsJsonAsync($"{server}/api/auth/poll", new { loginId, pollKey }, ct).ConfigureAwait(false);
                     poll = await res.Content.ReadFromJsonAsync<PollResponse>(Json, ct).ConfigureAwait(false);
                 }
                 catch (HttpRequestException) { continue; } // network blip: keep waiting
@@ -170,6 +245,14 @@ public sealed class DiscordLogin
                         State = LoginState.Confirming;
                         Message = "";
                         LoginUrl = "";
+                        // The server hands the answer out only once: keep it until YES / NO.
+                        var settings = MultiplayerSettings.Instance;
+                        if (settings.PendingLogin != null)
+                        {
+                            settings.PendingLogin.Token = token;
+                            settings.PendingLogin.Account = account;
+                            settings.Save();
+                        }
                     });
                     return;
                 }
@@ -194,6 +277,7 @@ public sealed class DiscordLogin
             State = LoginState.Failed;
             Message = message;
             LoginUrl = "";
+            ForgetSaved();
         });
     }
 }

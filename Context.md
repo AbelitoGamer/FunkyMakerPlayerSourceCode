@@ -2159,7 +2159,14 @@ made up and the name was free text the server trusted).
   again); NO (`Reject`) drops it and says to log in again and switch accounts on Discord's page. Mouse / touch
   buttons only; ESC (Android back) = CANCEL / NO. Dev harness: `FMP_OPEN=online:login` /
   `online:loginconfirm` (with `FUNKYMAKER_MP_PROFILE` on a logged-in PC: the window doesn't open for a
-  logged-in player). `AvatarCache`: 64 px PNGs from cdn.discordapp.com only, one download at a time, disk
+  logged-in player). **A login survives the game being closed** (Android can kill it while the player is on
+  Discord's page in the browser): `MultiplayerSettings.PendingLogin` (server, loginId, pollKey, url,
+  expiry; plus token + account once Discord answered, since the server's poll hands the answer out only
+  once) is saved in the same game-thread step that opens the browser and cleared by YES / NO / CANCEL /
+  failure. `DiscordLogin.ResumeSaved()` (Game1 Update, first frame only) polls again or goes straight to
+  "Is this your account?"; the multiplayer menu opens the login window for it. Verified on a phone
+  (game force-stopped while in Chrome, approved, reopened → confirm window → logged in).
+  `AvatarCache`: 64 px PNGs from cdn.discordapp.com only, one download at a time, disk
   cache `avatars/` (7 days), ≤ 64 textures (unused for 5 s are dropped first), cut to a circle with
   premultiplied alpha; fallback = disc in the player's colour with the initial. `LeaderboardManager`:
   the server's top 50 / last 50 matches now **replace** the cached lists (merging kept the old
