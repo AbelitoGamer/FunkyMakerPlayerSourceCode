@@ -2126,7 +2126,8 @@ made up and the name was free text the server trusted).
   receive the OAuth redirect (desktop + Android), so the Worker does the OAuth2 code flow and the game
   polls: `POST /api/auth/start` → `{loginId, pollKey, url}` → `PlatformShare.OpenUrl(url)` (new; Android
   = ACTION_VIEW intent) → `GET /auth/discord` redirects to Discord (scope `identify` only,
-  `prompt=none`) → `GET /auth/discord/callback` exchanges the code, reads `/users/@me`, saves the
+  `prompt=consent`: Discord's page always shows, with the account and a switch option, even for
+  players who already authorized the app) → `GET /auth/discord/callback` exchanges the code, reads `/users/@me`, saves the
   account → the game's `POST /api/auth/poll` (every 2 s, 10 min max) gets `{sessionToken, account}`.
   `pollKey` is only known to the game (the login id is visible in the browser). The Discord client
   secret never leaves the Worker.
@@ -2155,7 +2156,7 @@ made up and the name was free text the server trusted).
   then waits (CANCEL / OPEN THE PAGE AGAIN), and when Discord answers it shows the account (picture,
   name, @username): "Is this your account?". The answer is held by `DiscordLogin` (`State =
   Confirming`, `PendingAccount`) and **nothing is saved** until YES (`Confirm` → `ApplyAccount` + Hello
-  again); NO (`Reject`) drops it and says to switch accounts on discord.com first. Mouse / touch
+  again); NO (`Reject`) drops it and says to log in again and switch accounts on Discord's page. Mouse / touch
   buttons only; ESC (Android back) = CANCEL / NO. Dev harness: `FMP_OPEN=online:login` /
   `online:loginconfirm` (with `FUNKYMAKER_MP_PROFILE` on a logged-in PC: the window doesn't open for a
   logged-in player). `AvatarCache`: 64 px PNGs from cdn.discordapp.com only, one download at a time, disk

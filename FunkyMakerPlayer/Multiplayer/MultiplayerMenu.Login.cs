@@ -66,7 +66,7 @@ namespace FunkyMakerPlayer.Multiplayer
                 case "login-no":
                     login.Reject();
                     _loginDialogOpen = false;
-                    ShowInfo("Not logged in. To use another Discord account, switch accounts on discord.com in your browser, then log in again.", 9f);
+                    ShowInfo("Not logged in. To use another account, log in again and switch accounts on Discord's page.", 9f);
                     break;
                 default:
                     return;
