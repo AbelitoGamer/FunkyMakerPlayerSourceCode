@@ -19,6 +19,11 @@ namespace FunkyMakerPlayer.Multiplayer
                 case "stats": _leaderboardTab = 2; TransitionToState(MenuState.Leaderboard); break;
                 case "rooms": Room.DevFill(); TransitionToState(MenuState.RoomBrowser); break;
                 case "room": Room.DevFill(); EnterWaitingRoom(); _awaitingRoomState = 0f; break;
+                case "login": OpenLoginDialog(); break;
+                case "loginconfirm":
+                    DiscordLogin.Instance.DevPending(new Rooms.AccountInfo { PlayerId = "80351110224678912", Username = "Abelito", DiscordUsername = "abelito_gamer", Avatar = "https://cdn.discordapp.com/embed/avatars/1.png" });
+                    OpenLoginDialog();
+                    break;
                 case "songs": Room.DevFill(songSelect: true); EnterWaitingRoom(); _awaitingRoomState = 0f; OpenSongSelect(); break;
                 case "detail":
                     _leaderboardTab = 1;

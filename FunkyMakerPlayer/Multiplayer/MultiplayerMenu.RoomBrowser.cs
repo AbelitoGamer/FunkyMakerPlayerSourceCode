@@ -90,10 +90,7 @@ namespace FunkyMakerPlayer.Multiplayer
             }
             if (clicked == "login")
             {
-                if (DiscordLogin.Instance.State == DiscordLogin.LoginState.Waiting && !string.IsNullOrEmpty(DiscordLogin.Instance.LoginUrl))
-                    PlatformShare.OpenUrl(DiscordLogin.Instance.LoginUrl);
-                else
-                    DiscordLogin.Instance.Start();
+                OpenLoginDialog();
                 return;
             }
             if (clicked != null && clicked.StartsWith("room:") && int.TryParse(clicked[5..], out int ci) && ci < rooms.Count)

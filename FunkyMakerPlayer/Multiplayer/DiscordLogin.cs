@@ -21,14 +21,18 @@ public sealed class DiscordLogin
 {
     public static DiscordLogin Instance { get; } = new();
 
-    public enum LoginState { Idle, Starting, Waiting, Failed }
+    /// <summary>Confirming = Discord answered; the account waits for the player's "is this you?" (nothing saved yet).</summary>
+    public enum LoginState { Idle, Starting, Waiting, Confirming, Failed }
 
     public LoginState State { get; private set; } = LoginState.Idle;
     /// <summary>Shown under the login button: what is happening / what went wrong.</summary>
     public string Message { get; private set; } = "";
     /// <summary>The page opened in the browser (shown so it can be opened by hand if nothing opened).</summary>
     public string LoginUrl { get; private set; } = "";
-    public bool Busy => State is LoginState.Starting or LoginState.Waiting;
+    public bool Busy => State is LoginState.Starting or LoginState.Waiting or LoginState.Confirming;
+    /// <summary>The account Discord logged in as, waiting for <see cref="Confirm"/> / <see cref="Reject"/>.</summary>
+    public AccountInfo? PendingAccount { get; private set; }
+    private string _pendingToken = "";
 
     private static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(20) };
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
@@ -74,7 +78,38 @@ public sealed class DiscordLogin
         State = LoginState.Idle;
         Message = "";
         LoginUrl = "";
+        PendingAccount = null;
+        _pendingToken = "";
     }
+
+    /// <summary>"Yes, that's me": saves the session and the open connection becomes this account.</summary>
+    public void Confirm()
+    {
+        var account = PendingAccount;
+        string token = _pendingToken;
+        Cancel();
+        if (account == null || token.Length == 0) return;
+        var settings = MultiplayerSettings.Instance;
+        // A new account has the default colour: keep the one chosen on this device.
+        if (account.ColorHue != 180) settings.PlayerColorHue = account.ColorHue;
+        settings.ApplyAccount(account, token);
+        NetworkManager.Instance.SessionNotice = "";
+        if (NetworkManager.Instance.IsConnected) NetworkManager.Instance.ResendProfile();
+        Console.WriteLine($"[Discord] Logged in as {account.Username} ({account.PlayerId})");
+    }
+
+    /// <summary>"No": forgets what Discord answered; nothing was saved, so this undoes the login.</summary>
+    public void Reject() => Cancel();
+
+#if !ANDROID
+    /// <summary>Developer harness only (<c>FMP_OPEN=online:loginconfirm</c>): a made-up answer from Discord.</summary>
+    internal void DevPending(AccountInfo account)
+    {
+        PendingAccount = account;
+        _pendingToken = "";
+        State = LoginState.Confirming;
+    }
+#endif
 
     /// <summary>Forgets the account; the connection goes back to being a guest (leaves any room).</summary>
     public void Logout()
@@ -126,19 +161,15 @@ public sealed class DiscordLogin
                 {
                     var account = poll.Account;
                     string token = poll.SessionToken;
+                    // Not saved yet: the player first confirms it's the right account (the login window).
                     NetworkManager.Instance.Post(() =>
                     {
                         if (ct.IsCancellationRequested) return;
-                        var settings = MultiplayerSettings.Instance;
-                        // A new account has the default colour: keep the one chosen on this device.
-                        if (account.ColorHue != 180) settings.PlayerColorHue = account.ColorHue;
-                        settings.ApplyAccount(account, token);
-                        State = LoginState.Idle;
+                        PendingAccount = account;
+                        _pendingToken = token;
+                        State = LoginState.Confirming;
                         Message = "";
                         LoginUrl = "";
-                        NetworkManager.Instance.SessionNotice = "";
-                        if (NetworkManager.Instance.IsConnected) NetworkManager.Instance.ResendProfile();
-                        Console.WriteLine($"[Discord] Logged in as {account.Username} ({account.PlayerId})");
                     });
                     return;
                 }

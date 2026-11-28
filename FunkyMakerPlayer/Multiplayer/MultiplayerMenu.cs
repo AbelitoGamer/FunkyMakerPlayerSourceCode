@@ -493,16 +493,12 @@ namespace FunkyMakerPlayer.Multiplayer
                     _infoMessage = "";
             }
 
-            // Discord login (protocol 5): tell the player once when it fails / the saved session ended / it worked.
+            // Discord login (protocol 5): the login window shows how it goes; a failure with the window
+            // closed gets a toast. The saved session ending is told once.
             var loginState = DiscordLogin.Instance.State;
             if (loginState != _lastLoginState)
             {
-                if (loginState == DiscordLogin.LoginState.Failed) ShowError(DiscordLogin.Instance.Message);
-                else if (loginState == DiscordLogin.LoginState.Idle && _lastLoginState == DiscordLogin.LoginState.Waiting && MultiplayerSettings.Instance.IsLoggedIn)
-                {
-                    ShowInfo($"Logged in as {MultiplayerSettings.Instance.AccountName}.");
-                    _username = MultiplayerSettings.Instance.Username;
-                }
+                if (loginState == DiscordLogin.LoginState.Failed && !_loginDialogOpen) ShowError(DiscordLogin.Instance.Message);
                 _lastLoginState = loginState;
             }
             if (!string.IsNullOrEmpty(NetworkManager.Instance.SessionNotice))
@@ -572,6 +568,15 @@ namespace FunkyMakerPlayer.Multiplayer
 
             // Update mouse hover detection
             UpdateMouseHover(mouse);
+
+            // The Discord login window takes all input while it's open.
+            if (_loginDialogOpen)
+            {
+                UpdateLoginDialog(kb, mouse);
+                _prevKb = kb;
+                _prevMouse = mouse;
+                return;
+            }
 
             // The "Settings" pill opens the game settings without leaving Multiplayer
             if (!_isEditingText && !TextFieldActive && _state != MenuState.Connecting &&
@@ -724,11 +729,7 @@ namespace FunkyMakerPlayer.Multiplayer
             // The identity chip is the Discord login button for guests.
             if (!MultiplayerSettings.Instance.IsLoggedIn && NetworkManager.Instance.Account == null && IsRectClicked(mouse, _identityChipRect))
             {
-                if (DiscordLogin.Instance.State == DiscordLogin.LoginState.Waiting && !string.IsNullOrEmpty(DiscordLogin.Instance.LoginUrl))
-                    PlatformShare.OpenUrl(DiscordLogin.Instance.LoginUrl);
-                else
-                    DiscordLogin.Instance.Start();
-                _inputCooldown = INPUT_COOLDOWN_TIME;
+                OpenLoginDialog();
                 return;
             }
 
@@ -1224,10 +1225,7 @@ namespace FunkyMakerPlayer.Multiplayer
                 else _logoutArmedUntil = DateTime.UtcNow.AddSeconds(4);
                 return;
             }
-            if (login.State == DiscordLogin.LoginState.Waiting && !string.IsNullOrEmpty(login.LoginUrl))
-                PlatformShare.OpenUrl(login.LoginUrl);
-            else
-                login.Start();
+            OpenLoginDialog();
         }
 
         /// <summary>A first click on the Discord row while logged in arms "log out" until then.</summary>
@@ -1253,10 +1251,7 @@ namespace FunkyMakerPlayer.Multiplayer
             var login = DiscordLogin.Instance;
             if (settings.IsLoggedIn)
                 return $"Logged in as @{settings.AccountDiscordName}. Your name and picture come from Discord; your rankings follow you on every device. Click to log out.";
-            string msg = !string.IsNullOrEmpty(login.Message) ? login.Message + " "
-                : !string.IsNullOrEmpty(NetworkManager.Instance.SessionNotice) ? NetworkManager.Instance.SessionNotice + " " : "";
-            if (login.State == DiscordLogin.LoginState.Waiting)
-                return msg + "Click to open the login page again.";
+            string msg = !string.IsNullOrEmpty(NetworkManager.Instance.SessionNotice) ? NetworkManager.Instance.SessionNotice + " " : "";
             return msg + "Log in with Discord to create and join rooms. Without an account you can still look at rooms and leaderboards.";
         }
 
@@ -1610,6 +1605,8 @@ namespace FunkyMakerPlayer.Multiplayer
                 _connectionIndicator?.Draw(sb, font, pixel, screenWidth, screenHeight, topRightSafeY, topLeftSafeX);
             }
             
+            if (_loginDialogOpen) DrawLoginDialog(sb, font, pixel, screenWidth, screenHeight);
+
             // Draw error toast overlay if present
             if (_errorMessageTimer > 0f && !string.IsNullOrEmpty(_errorMessage))
             {

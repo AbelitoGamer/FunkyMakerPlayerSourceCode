@@ -2149,7 +2149,16 @@ made up and the name was free text the server trusted).
   **Discord** (was Username): click = log in; while waiting, opens the page again; logged in, the first
   click shows "Click again to log out" (4 s). The identity chip shows the picture + name, or "Guest ·
   LOG IN WITH DISCORD" (click = log in). CREATE ROOM / joining a room as a guest = toast + login
-  (`BlockGuest`). `AvatarCache`: 64 px PNGs from cdn.discordapp.com only, one download at a time, disk
+  (`BlockGuest`).
+- **Login window** (owner's request, `MultiplayerMenu.Login.cs`): every way of logging in opens it
+  first ("You're about to log in with your Discord account...", CANCEL / CONTINUE WITH DISCORD), it
+  then waits (CANCEL / OPEN THE PAGE AGAIN), and when Discord answers it shows the account (picture,
+  name, @username): "Is this your account?". The answer is held by `DiscordLogin` (`State =
+  Confirming`, `PendingAccount`) and **nothing is saved** until YES (`Confirm` → `ApplyAccount` + Hello
+  again); NO (`Reject`) drops it and says to switch accounts on discord.com first. Mouse / touch
+  buttons only; ESC (Android back) = CANCEL / NO. Dev harness: `FMP_OPEN=online:login` /
+  `online:loginconfirm` (with `FUNKYMAKER_MP_PROFILE` on a logged-in PC: the window doesn't open for a
+  logged-in player). `AvatarCache`: 64 px PNGs from cdn.discordapp.com only, one download at a time, disk
   cache `avatars/` (7 days), ≤ 64 textures (unused for 5 s are dropped first), cut to a circle with
   premultiplied alpha; fallback = disc in the player's colour with the initial. `LeaderboardManager`:
   the server's top 50 / last 50 matches now **replace** the cached lists (merging kept the old

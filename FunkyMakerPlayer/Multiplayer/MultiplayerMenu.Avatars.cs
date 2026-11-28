@@ -27,12 +27,12 @@ namespace FunkyMakerPlayer.Multiplayer
         /// <summary>The name colour for a player hue: their colour, lifted a bit so it reads on the dark panels.</summary>
         private static Color NameColor(int hue) => Color.Lerp(MultiplayerSettings.ColorFromHue(hue), Color.White, 0.25f);
 
-        /// <summary>Guests can't create or join rooms: shows why and starts the Discord login.</summary>
+        /// <summary>Guests can't create or join rooms: says why and opens the Discord login window.</summary>
         private bool BlockGuest()
         {
             if (!NetworkManager.Instance.IsGuest) return false;
-            ShowInfo("Log in with Discord to create or join rooms. Opening Discord...");
-            DiscordLogin.Instance.Start();
+            ShowInfo("Log in with Discord to create or join rooms.");
+            OpenLoginDialog();
             return true;
         }
     }
