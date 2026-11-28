@@ -74,6 +74,10 @@ multiplayer, and desktop (Windows/Linux) + Android builds.
   tool / preview letter keys (upstream's Ctrl+C / Ctrl+V kept), `CharacterEditor.cs` and the
   Character Editor part of this file took upstream's. Upstream's new Character Editor keys
   (I import, B backdrop, 1-3 in the import window, G) were left as they are.
+  2026-11-28: upstream `eaefac1` merged into fork `master` with no conflicts (Android touch: Game1's
+  single `TouchControls` shared with the online menu via `SetSharedTouchControls`, `PointerInput.RawTouches`
+  so TouchPanel isn't read twice, no click after a drag; Android mods folder rescan after picking it;
+  `AntiGravedad` default note style).
 - Main project: `FunkyMakerPlayer/FunkyMakerPlayer.csproj`
 - Target frameworks: `net10.0;net10.0-android`
 - Tested SDK at time of writing: **.NET SDK 10.0.404** (`dotnet --version`).
@@ -282,13 +286,16 @@ Notes:
 │   │   ├── Rooms/RoomProtocol.cs room protocol wire types (keep in sync with the server's worker/src/protocol.ts)
 │   │   ├── Rooms/RoomClient.cs  room state, chat, round level, match events (§12.1)
 │   │   ├── UserDirectoryClient.cs PlayerId → username cache (REST + packets)
+│   │   ├── DiscordLogin.cs      Discord login: start / browser / poll, saves the session (protocol 5, §12.w)
+│   │   ├── AvatarCache.cs       Discord pictures: download (CDN only), disk cache, round textures (§12.w)
 │   │   ├── NetworkPackets.cs    ping, official level list, leaderboard / history DTOs
 │   │   ├── MultiplayerMenu.cs   online menu core + settings + leaderboard (partial, §12.2)
 │   │   ├── MultiplayerMenu.MatchHistory.cs  leaderboard RECENT MATCHES cards + match detail popup (§12.2)
 │   │   ├── MultiplayerMenu.Rooms.cs / .RoomBrowser.cs / .RoomSettings.cs / .WaitingRoom.cs /
 │   │   │   .SongSelect.cs      room screens (§12.2)
 │   │   ├── MultiplayerMenu.LevelFiles.cs    LOCAL list auto-refresh / import / delete
-│   │   ├── MultiplayerMenu.LocalRows.cs     song select LOCAL rows: sections, holder squares
+│   │   ├── MultiplayerMenu.LocalRows.cs     song select LOCAL rows: sections, holders (OnlineHolder, pictures)
+│   │   ├── MultiplayerMenu.Avatars.cs       DrawAvatar / NameColor / BlockGuest (§12.w)
 │   │   ├── MultiplayerSettings.cs persisted MP settings (server URL, profiles, §12.0)
 │   │   ├── TimeSyncManager.cs
 │   │   ├── LevelHasher.cs       SHA-256 level verification (file or bytes)
@@ -296,7 +303,7 @@ Notes:
 │   │   │                        official levels (`official_cache/*.fmc`)
 │   │   ├── LevelDownloader.cs   official level download (128 KB chunks,
 │   │   │                        restores from verified cache first)
-│   │   ├── Leaderboard/         leaderboard + match history (merged with server)
+│   │   ├── Leaderboard/         leaderboard + match history (the server's copy replaces the cache, §12.w)
 │   │   └── Transfer/            LevelTransferClient.cs (HTTP level up/download, replay
 │   │                            tracks), LocalLevelIndex.cs (hash cache) (§12.1)
 │   ├── Editors/
@@ -2084,7 +2091,7 @@ The removed keys were 1–4, Q, W, Tab, Z, X, [, ], T, B, V, C, H, N, +/-, O, P 
 
 ---
 
-## 12. Multiplayer (fork: room system; current protocol 4, 2026-11-25)
+## 12. Multiplayer (fork: room system; current protocol 5, 2026-11-28)
 
 The 1v1 matchmaking (QUICK PLAY / PRIVATE ROOM with a 6-char code, the official game server's
 `FindMatch` / `MatchFound` / `GameStart`) was replaced by **rooms** on the fork's own online server
@@ -2099,6 +2106,89 @@ ported from. **Old game builds can't use the new server and new builds can't use
 Sections 12.x / 12.y below describe protocol 3 work on the ASP.NET server; the room rules, limits
 and client behaviour still apply (the Worker is a port), but anything about Render, Kestrel,
 SignalR, `render.yaml` or `Transfer__*` env vars is history: see §12.z for the current equivalents.
+
+### 12.w Discord accounts (protocol 5, 2026-11-28)
+
+Goal: a player's online identity (name, ranking, history) belongs to their Discord account and follows
+them on every device; nobody can take somebody else's name or ELO (before, PlayerId was a GUID the game
+made up and the name was free text the server trusted).
+
+- **Rules (owner's choices):** an account is needed to **create or join rooms** (also to spectate);
+  without one the connection is a **guest**: room list, leaderboards, history and profiles only. The
+  name is the Discord display name (`global_name`, folded to ASCII because the game's fonts only draw
+  32-126; falls back to the unique `username`), it can't be edited in the game and updates when it
+  changes on Discord. The **colour stays** (Settings → User → Player Color) and now **tints the name**;
+  it is saved with the account. Pictures are shown in the room list, waiting room players, chat,
+  round tables, results screen, leaderboard, match detail, identity chip and My Stats; **not** in the
+  in-match score list / bar. The leaderboard **restarted from zero** with accounts. A session lasts
+  **30 days since the last time you played** (every Hello renews it).
+- **Login flow** (server `worker/src/auth.ts`, client `Multiplayer/DiscordLogin.cs`): the game can't
+  receive the OAuth redirect (desktop + Android), so the Worker does the OAuth2 code flow and the game
+  polls: `POST /api/auth/start` → `{loginId, pollKey, url}` → `PlatformShare.OpenUrl(url)` (new; Android
+  = ACTION_VIEW intent) → `GET /auth/discord` redirects to Discord (scope `identify` only,
+  `prompt=consent`: Discord's page always shows, with the account and a switch option, even for
+  players who already authorized the app) → `GET /auth/discord/callback` exchanges the code, reads `/users/@me`, saves the
+  account → the game's `POST /api/auth/poll` (every 2 s, 10 min max) gets `{sessionToken, account}`.
+  `pollKey` is only known to the game (the login id is visible in the browser). The Discord client
+  secret never leaves the Worker.
+- **Session token** (`worker/src/accounts.ts`): `v1.<discord id>.<expiry s>.<HMAC-SHA256 b64url>` signed
+  with the `SESSION_SECRET` secret (changing it logs everybody out). `HelloRequest.SessionToken`;
+  `HelloResult` has `Guest`, `Account` (`PlayerId` = Discord id, `Username`, `DiscordUsername`, `Avatar`
+  URL, `ColorHue`), a renewed `SessionToken` (saved) and `AuthError` (`expired` / `invalid` → the client
+  clears the saved account and shows "Your Discord session expired"). The server ignores the Hello's
+  `PlayerId` / `Username` (guest id = `guest-<connection>`). Logging in / out on an open connection just
+  sends Hello again (`NetworkManager.ResendProfile`); logging out while in a room leaves it.
+- **Server storage:** Leaderboard Durable Object tables `accounts` (Discord id, username, global name,
+  avatar hash, colour, Discord OAuth tokens to refresh the name / picture **once a day** in the
+  background, timestamps) and `logins` (pending, 10 min). `avatar` (CDN URL, `safeAvatar` only lets
+  `https://cdn.discordapp.com/...` through) is on `RoomMember`, `RoomPlayerSummary`, `ChatMessage`,
+  `PlayerResult`, leaderboard entries, match players and the user directory.
+- **Client:** `MultiplayerSettings` keeps `SessionToken`, `AccountId`, `AccountName`, `AccountDiscordName`,
+  `AccountAvatar` (`IsLoggedIn`, `ApplyAccount`, `ClearAccount`; `OnlinePlayerId` = the connection's
+  account, else the saved Discord id, else the device `PlayerId`, used for "is this me" checks).
+  `NetworkManager.IsGuest` / `Account` / `SessionNotice` / `OnAccountChanged`. Settings → User row 0 is
+  **Discord** (was Username): click = log in; while waiting, opens the page again; logged in, the first
+  click shows "Click again to log out" (4 s). The identity chip shows the picture + name, or "Guest ·
+  LOG IN WITH DISCORD" (click = log in). CREATE ROOM / joining a room as a guest = toast + login
+  (`BlockGuest`).
+- **Login window** (owner's request, `MultiplayerMenu.Login.cs`): every way of logging in opens it
+  first ("You're about to log in with your Discord account...", CANCEL / CONTINUE WITH DISCORD), it
+  then waits (CANCEL / OPEN THE PAGE AGAIN), and when Discord answers it shows the account (picture,
+  name, @username): "Is this your account?". The answer is held by `DiscordLogin` (`State =
+  Confirming`, `PendingAccount`) and **nothing is saved** until YES (`Confirm` → `ApplyAccount` + Hello
+  again); NO (`Reject`) drops it and says to log in again and switch accounts on Discord's page. Mouse / touch
+  buttons only; ESC (Android back) = CANCEL / NO. Dev harness: `FMP_OPEN=online:login` /
+  `online:loginconfirm` (with `FUNKYMAKER_MP_PROFILE` on a logged-in PC: the window doesn't open for a
+  logged-in player). **A login survives the game being closed** (Android can kill it while the player is on
+  Discord's page in the browser): `MultiplayerSettings.PendingLogin` (server, loginId, pollKey, url,
+  expiry; plus token + account once Discord answered, since the server's poll hands the answer out only
+  once) is saved in the same game-thread step that opens the browser and cleared by YES / NO / CANCEL /
+  failure. `DiscordLogin.ResumeSaved()` (Game1 Update, first frame only) polls again or goes straight to
+  "Is this your account?"; the multiplayer menu opens the login window for it. Verified on a phone
+  (game force-stopped while in Chrome, approved, reopened → confirm window → logged in).
+  `AvatarCache`: 64 px PNGs from cdn.discordapp.com only, one download at a time, disk
+  cache `avatars/` (7 days), ≤ 64 textures (unused for 5 s are dropped first), cut to a circle with
+  premultiplied alpha; fallback = disc in the player's colour with the initial. `LeaderboardManager`:
+  the server's top 50 / last 50 matches now **replace** the cached lists (merging kept the old
+  device-id players forever).
+- **Who has a level** (owner's request): the colour squares on the song select rows are gone. The
+  details card IN THIS ROOM (left side) is taller and lists the holders as picture + name chips
+  (`FreeplayMenu.DrawHolderChips`, "+N more" when they don't fit; line 1 = "You and N more players have
+  it" / "N players have it"). The waiting room song slot shows small overlapping pictures instead of
+  squares (`DrawHolderAvatars`, max 6 + "+N", hover = name). Holders are `OnlineHolder(Color, Hue,
+  Name, Avatar, You)`. Dev harness: `FMP_OPEN=online:songs` (song select with other players' levels).
+- **Local testing:** `DEV_AUTH=true` in `worker/.dev.vars` (never in wrangler.toml): a Hello without a
+  token logs in as `dev-<playerId>` with the Hello's name, so two windows (`FUNKYMAKER_MP_PROFILE`)
+  work against `wrangler dev` without Discord; `scripts/e2e.mjs` needs it too (so it can't run against
+  production any more). Discord redirects registered: production `/auth/discord/callback` and
+  `http://127.0.0.1:8787/auth/discord/callback`.
+- **Setup:** Discord application id `1576195997246169191` (`DISCORD_CLIENT_ID` var in wrangler.toml);
+  secrets `DISCORD_CLIENT_SECRET` and `SESSION_SECRET` (`npx wrangler secret put ...`, and in
+  `.dev.vars` for local). Deploying protocol 5 locks out every older game build.
+- **Status (2026-11-28):** server 62 tests + e2e (dev login) pass locally; client builds desktop +
+  Android; screens checked with the dev harness (pictures load and render round). **Not yet
+  tested:** a real Discord login (needs the secrets), the deployed server, Android. Next possible
+  phase: local scores (`freeplay_data.json`) synced to the account, keyed by level hash.
 
 ### 12.z Cloudflare Workers server (protocol 4, 2026-11-25 / 26)
 
@@ -2175,7 +2265,7 @@ goal is $0. Workers and R2 don't charge for bandwidth. Playerbase is tiny (≤ 2
   Tabs OFFICIAL / FNF / OSU!MANIA as the room allows (`FreeplayTab.Official`). Songs not on this
   device use `FreeplayMenu.OnlineKey(hash)` (a temp path where nothing exists) so file readers find
   nothing; cached official levels use `LevelCache.WriteTempFile`. osu! rows group difficulties by
-  SetId into synthetic `OsuSet`s. Rows show holder squares / OFFICIAL tag; the details show
+  SetId into synthetic `OsuSet`s. Rows show the OFFICIAL tag (holders moved to the details since protocol 5, §12.w); the details show
   "IN THIS ROOM" (who has it, size, sent or not) and "ROOM" instead of personal best / modifiers.
   Off online: modifiers, attempts, song rate, chart editor, new chart, main menu; ESC / the middle
   button = back; ENTER = `IOnlineSongSource.Pick`. Preview audio mutes the online menu music.
@@ -2203,7 +2293,7 @@ goal is $0. Workers and R2 don't charge for bandwidth. Playerbase is tiny (≤ 2
   `FreeplayMenu.DrawSongArt` / `SongBanner` (they set `_graphicsDevice` themselves: the picker may
   never have been drawn): osu! = background behind the whole slot (darkened), FNF = icon square
   (initials badge, "?" while not downloaded; path = `Room.LevelPath` when ready). Lines: kind tag +
-  picked by, title (osu!: set name), "[difficulty]  stars  size (without video)", holder squares,
+  picked by, title (osu!: set name), "[difficulty]  stars  size (without video)", holders' pictures,
   status / download bar. The in-match slot shows the same art.
 
 ### 12.y Online fixes (fork, 2026-11-22; server + client, protocol still 3)
@@ -2316,13 +2406,13 @@ goal is $0. Workers and R2 don't charge for bandwidth. Playerbase is tiny (≤ 2
   with an old URL in their file reach the new server. WebSocket hub `/multiplayer` (§12.z).
 - Every online menu uses this one URL: leaderboard sync, server info and the user directory used to
   fall back to the old `funkymakerserver.onrender.com`; they now use `DefaultServerUrl` too.
-- `FUNKYMAKER_MP_PROFILE=<name>` uses `multiplayer_settings.<name>.json` (own PlayerId / name / colour),
-  for two windows on one PC. The same PlayerId joining a room again **takes over** the old place (the
+- `FUNKYMAKER_MP_PROFILE=<name>` uses `multiplayer_settings.<name>.json` (own PlayerId / name / colour /
+  Discord session), for two windows on one PC (with a local server: `DEV_AUTH`, §12.w). The same PlayerId joining a room again **takes over** the old place (the
   other window gets `Kicked`: "joined from another window").
 
 ### 12.1 Client code
 
-- `Multiplayer/Rooms/RoomProtocol.cs`: wire types, `Protocol.Version = 4`, `Protocol.FileHashHeader`
+- `Multiplayer/Rooms/RoomProtocol.cs`: wire types, `Protocol.Version = 5` (§12.w), `Protocol.FileHashHeader`
   (keep in sync with the server's `worker/src/protocol.ts`; it was a copy of the ASP.NET `Protocol.cs`).
 - `WsHubConnection` (protocol 4, replaces the SignalR `HubConnection` with the same shape:
   `InvokeAsync` / `SendAsync` / `On<T>` / `Closed` / `Reconnecting` / `Reconnected`): `ClientWebSocket`
@@ -2380,7 +2470,7 @@ States: `MainMenu` → `Connecting` → `RoomBrowser` → `RoomSettings` (create
 - **Song select** (`.SongSelect.cs`, was the lobby): OFFICIAL / LOCAL tabs. Wheel / drag scrolls the list itself
   (3 rows per notch on desktop, 1 on Android), the highlight stays in view (it used to only move the highlight). LOCAL (`.LocalRows.cs`)
   lists only levels you may pick (server `Pickable`): `YOUR LEVELS` + `FROM <player>` sections with
-  holder squares; I imports, DEL deletes your own. ENTER picks and returns to the waiting room.
+  holders in the details card; I imports, DEL deletes your own. ENTER picks and returns to the waiting room.
 - **Leaderboard** (`MultiplayerMenu.cs` `DrawLeaderboardModern`, tab 1 = RECENT MATCHES in
   `.MatchHistory.cs`, 2026-11-26): the server's match history (`GET /api/leaderboard` +
   `MatchHistoryResponsePacket`) carries every room round: `Mode` (versus / teams / mirror; empty =

@@ -1309,6 +1309,7 @@ public partial class Game1 : Game
 
         // Keep SignalR ping, time-sync, and auto-reconnect active across all states (menus, pause, gameplay)
         Multiplayer.NetworkManager.Instance.Update(gameTime);
+        Multiplayer.DiscordLogin.Instance.ResumeSaved(); // first frame only: a login Android interrupted
 
         HandlePendingOpponentDisconnect();
 
