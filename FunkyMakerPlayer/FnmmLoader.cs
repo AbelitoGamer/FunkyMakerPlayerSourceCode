@@ -107,6 +107,7 @@ public static class FnmmLoader
 
         string? dataJson = null;
         string? metaJson = null;
+        string? rawSceneJson = null;
         bool landscape = loaded.Scene.Landscape;
         byte[]? musicBytes = loaded.MusicData;
 
@@ -116,15 +117,17 @@ public static class FnmmLoader
             string? dir = FindLevelDir(sourcePath);
             if (dir != null)
             {
-                string df = Path.Combine(dir, "data.json");
+                string df = CaseInsensitivePaths.Find(dir, "data.json");
                 if (File.Exists(df))
                 {
                     dataJson = File.ReadAllText(df);
                     if (dataJson.Contains("\"notes\"") && !dataJson.Contains("\"strumlines\""))
                         dataJson = FnmmConverter.ConvertData(dataJson);
                 }
-                string mf = Path.Combine(dir, "meta.json");
+                string mf = CaseInsensitivePaths.Find(dir, "meta.json");
                 if (File.Exists(mf)) metaJson = File.ReadAllText(mf);
+                string sf = CaseInsensitivePaths.Find(dir, "scene.json");
+                if (File.Exists(sf)) rawSceneJson = File.ReadAllText(sf);
             }
         }
         else
@@ -143,12 +146,15 @@ public static class FnmmLoader
                         if (nested != null) prefix = nested.FullName.Replace('\\', '/')[..^"data.json".Length];
                     }
                     string? rawData = TryReadZipText(srcZip, prefix + "data.json");
+                    bool isOld = false;
                     if (rawData != null)
                     {
-                        bool isOld = FnmmConverter.IsOldZip(srcZip, prefix, rawData);
+                        isOld = FnmmConverter.IsOldZip(srcZip, prefix, rawData);
                         dataJson = isOld ? FnmmConverter.ConvertData(rawData) : rawData;
                     }
                     metaJson = TryReadZipText(srcZip, prefix + "meta.json");
+                    rawSceneJson = TryReadZipText(srcZip, prefix + "scene.json");
+                    if (rawSceneJson != null && isOld) rawSceneJson = FnmmConverter.ConvertScene(rawSceneJson);
                 }
                 catch { /* fall back to serialized Data below */ }
             }
@@ -159,7 +165,7 @@ public static class FnmmLoader
         if (string.IsNullOrEmpty(metaJson))
             metaJson = JsonSerializer.Serialize(loaded.Meta);
 
-        string sceneJson = $"{{\"landscape\":{(landscape ? "true" : "false")},\"objects\":[],\"icons\":[],\"cameras\":[]}}";
+        string sceneJson = ChartOnlySceneJson(rawSceneJson, loaded.Scene);
 
         if (File.Exists(destZipPath)) File.Delete(destZipPath);
         using (var outFs = File.Create(destZipPath))
@@ -189,6 +195,36 @@ public static class FnmmLoader
     }
 
     /// <summary>
+    /// scene.json of a chart-only package: the source scene with its objects and icons emptied (no
+    /// sprites are sent), but its cameras and every other field kept, so the match plays exactly like
+    /// the full level loaded in Chart-Only mode (which keeps the cameras too).
+    /// </summary>
+    private static string ChartOnlySceneJson(string? rawSceneJson, FnmmScene loadedScene)
+    {
+        bool landscape = loadedScene.Landscape;
+        // No readable source scene.json (RAR / nested containers): rebuild it from the loaded scene,
+        // cameras in the format they came in (like FnmmSaver).
+        var cameras = loadedScene.Cameras.Select(c => c.UsesNestedPositionFormat
+            ? (object)new { position = new { x = c.X, y = c.Y }, scale = c.Scale }
+            : new { x = c.X, y = c.Y, scale = c.Scale }).ToList();
+        string fallback = JsonSerializer.Serialize(new { landscape, objects = Array.Empty<object>(), icons = Array.Empty<string>(), cameras });
+        if (string.IsNullOrWhiteSpace(rawSceneJson)) return fallback;
+        try
+        {
+            if (System.Text.Json.Nodes.JsonNode.Parse(rawSceneJson.TrimStart('﻿')) is not System.Text.Json.Nodes.JsonObject scene)
+                return fallback;
+            scene["objects"] = new System.Text.Json.Nodes.JsonArray();
+            scene["icons"] = new System.Text.Json.Nodes.JsonArray();
+            scene["landscape"] = landscape;
+            return scene.ToJsonString();
+        }
+        catch
+        {
+            return fallback;
+        }
+    }
+
+    /// <summary>
     /// Reads only a level's data.json (fork: freeplay difficulty). Folders and ZIP .fnmm are read
     /// directly; old-format ZIPs, RAR and other containers go through the full <see cref="Load"/>.
     /// Returns null if the chart can't be read.
@@ -202,7 +238,7 @@ public static class FnmmLoader
             if (Directory.Exists(path))
             {
                 string? dir = FindLevelDir(path);
-                return dir == null ? null : ParseJson<FnmmData>(File.ReadAllText(Path.Combine(dir, "data.json")));
+                return dir == null ? null : ParseJson<FnmmData>(File.ReadAllText(CaseInsensitivePaths.Find(dir, "data.json")));
             }
 
             byte[] header = new byte[2];
@@ -268,8 +304,8 @@ public static class FnmmLoader
                 if (dir == null) return default;
                 return use(rel =>
                 {
-                    string f = Path.Combine(dir, rel.Replace('/', Path.DirectorySeparatorChar));
-                    return File.Exists(f) ? File.ReadAllBytes(f) : null;
+                    string? f = CaseInsensitivePaths.ResolveFile(dir, rel.Split('/', StringSplitOptions.RemoveEmptyEntries));
+                    return f != null ? File.ReadAllBytes(f) : null;
                 });
             }
 
@@ -520,10 +556,12 @@ public static class FnmmLoader
     {
         var level = new FnmmLevel { LevelName = fallbackName };
 
-        level.Data  = ParseJson<FnmmData>(File.ReadAllText(Path.Combine(dir, "data.json")));
+        // Every name is matched in any case: Android / Linux file systems are case-sensitive and
+        // levels made on Windows can have "Data.json", "Music.ogg", "Sprites/", "0.PNG"...
+        level.Data  = ParseJson<FnmmData>(File.ReadAllText(CaseInsensitivePaths.Find(dir, "data.json")));
 
-        string scenePath  = Path.Combine(dir, "scene.json");
-        string eventsPath = Path.Combine(dir, "events.json");
+        string scenePath  = CaseInsensitivePaths.Find(dir, "scene.json");
+        string eventsPath = CaseInsensitivePaths.Find(dir, "events.json");
         level.Scene  = File.Exists(scenePath)  ? ParseJson<FnmmScene> (File.ReadAllText(scenePath))  : new FnmmScene();
         level.Events = File.Exists(eventsPath) ? ParseJson<FnmmEvents>(File.ReadAllText(eventsPath)) : new FnmmEvents();
 
@@ -531,7 +569,7 @@ public static class FnmmLoader
         if (File.Exists(scenePath))
             DetectNestedCameraFormat(level.Scene, File.ReadAllText(scenePath));
 
-        string metaPath = Path.Combine(dir, "meta.json");
+        string metaPath = CaseInsensitivePaths.Find(dir, "meta.json");
         if (File.Exists(metaPath))
         {
             level.Meta = ParseJson<FnmmMeta>(File.ReadAllText(metaPath));
@@ -539,7 +577,7 @@ public static class FnmmLoader
                 level.LevelName = level.Meta.Name;
         }
 
-        string musicPath = Path.Combine(dir, "music.ogg");
+        string musicPath = CaseInsensitivePaths.Find(dir, "music.ogg");
         if (File.Exists(musicPath))
             level.MusicData = File.ReadAllBytes(musicPath);
 
@@ -552,24 +590,24 @@ public static class FnmmLoader
         }
 
         // Loose PNGs
-        foreach (var f in Directory.EnumerateFiles(dir, "*.png"))
+        foreach (var f in CaseInsensitivePaths.FilesWithExtension(dir, ".png"))
             level.LooseImages[Path.GetFileNameWithoutExtension(f)] = File.ReadAllBytes(f);
 
         // Sprites
-        string spritesDir = Path.Combine(dir, "sprites");
+        string spritesDir = CaseInsensitivePaths.FindDir(dir, "sprites");
         if (Directory.Exists(spritesDir))
         {
             foreach (var sprDir in Directory.EnumerateDirectories(spritesDir))
             {
                 string sprName = Path.GetFileName(sprDir);
-                string sprJson = Path.Combine(sprDir, "sprite.json");
+                string sprJson = CaseInsensitivePaths.Find(sprDir, "sprite.json");
                 if (!File.Exists(sprJson)) continue;
 
                 var def = ParseJson<FnmmSprite>(File.ReadAllText(sprJson));
 
                 // Map frames by their numeric filename so missing files leave gaps
                 // (e.g. if 0.png is missing, index 0 = empty, 1.png → index 1, etc.)
-                var pngFiles = Directory.EnumerateFiles(sprDir, "*.png")
+                var pngFiles = CaseInsensitivePaths.FilesWithExtension(sprDir, ".png")
                     .Select(f => (idx: int.TryParse(Path.GetFileNameWithoutExtension(f), out int i) ? i : -1, path: f))
                     .Where(x => x.idx >= 0)
                     .OrderBy(x => x.idx)

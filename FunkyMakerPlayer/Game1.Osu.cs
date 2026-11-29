@@ -235,7 +235,7 @@ public partial class Game1
     {
         try
         {
-            foreach (var file in Directory.EnumerateFiles(OsuLibrary.RootFolder, "*.osu", SearchOption.AllDirectories))
+            foreach (var file in CaseInsensitivePaths.FilesWithExtension(OsuLibrary.RootFolder, ".osu", SearchOption.AllDirectories))
                 if (Multiplayer.LevelHasher.CalculateHash(file) == levelHash)
                     return file;
         }

@@ -385,7 +385,7 @@ public class NoteStyle
         
         try
         {
-            string configPath = Path.Combine(folderPath, "config.json");
+            string configPath = CaseInsensitivePaths.Find(folderPath, "config.json");
             
             // If config already exists, check version
             if (File.Exists(configPath))
@@ -798,16 +798,16 @@ public class NoteStyle
             string[] noteCandidates = { "fmm.png", "notes.png", "NOTE_assets.png", "default.png", "sonic.png" };
             foreach (var c in noteCandidates)
             {
-                string p = Path.Combine(folderPath, c);
-                string x = Path.ChangeExtension(p, ".xml");
-                if (File.Exists(p) && File.Exists(x)) { notePng = p; noteXml = x; break; }
+                string? p = CaseInsensitivePaths.ResolveRelative(folderPath, c);
+                string? x = CaseInsensitivePaths.Sibling(p, ".xml");
+                if (p != null && x != null) { notePng = p; noteXml = x; break; }
             }
             // Also check shared/images subfolder (VSlice layout)
             if (notePng == null)
             {
-                string p = Path.Combine(folderPath, "shared", "images", "fmm.png");
-                string x = Path.ChangeExtension(p, ".xml");
-                if (File.Exists(p) && File.Exists(x)) { notePng = p; noteXml = x; }
+                string? p = CaseInsensitivePaths.ResolveFile(folderPath, "shared", "images", "fmm.png");
+                string? x = CaseInsensitivePaths.Sibling(p, ".xml");
+                if (p != null && x != null) { notePng = p; noteXml = x; }
             }
             
             // NEW: If still not found, search for ANY PNG+XML pair in the folder (skipping dedicated X/O atlases)
@@ -815,12 +815,12 @@ public class NoteStyle
             {
                 try
                 {
-                    var pngFiles = Directory.GetFiles(folderPath, "*.png", SearchOption.TopDirectoryOnly);
+                    var pngFiles = CaseInsensitivePaths.FilesWithExtension(folderPath, ".png");
                     foreach (var png in pngFiles)
                     {
                         if (IsReservedVariantAtlas(png)) continue;
-                        string xml = Path.ChangeExtension(png, ".xml");
-                        if (File.Exists(xml))
+                        string? xml = CaseInsensitivePaths.Sibling(png, ".xml");
+                        if (xml != null)
                         {
                             notePng = png;
                             noteXml = xml;
@@ -987,16 +987,16 @@ public class NoteStyle
                 string[] recCandidates = { "notefmm.png", "noteStrumline.png", "NOTE_assets.png", "default.png" };
                 foreach (var c in recCandidates)
                 {
-                    string p = Path.Combine(folderPath, c);
-                    string x = Path.ChangeExtension(p, ".xml");
-                    if (File.Exists(p) && File.Exists(x) && p != notePng) { recPng = p; recXml = x; break; }
+                    string? p = CaseInsensitivePaths.ResolveRelative(folderPath, c);
+                    string? x = CaseInsensitivePaths.Sibling(p, ".xml");
+                    if (p != null && x != null && p != notePng) { recPng = p; recXml = x; break; }
                 }
                 // Also check shared/images subfolder
                 if (recPng == null)
                 {
-                    string p = Path.Combine(folderPath, "shared", "images", "notefmm.png");
-                    string x = Path.ChangeExtension(p, ".xml");
-                    if (File.Exists(p) && File.Exists(x)) { recPng = p; recXml = x; }
+                    string? p = CaseInsensitivePaths.ResolveFile(folderPath, "shared", "images", "notefmm.png");
+                    string? x = CaseInsensitivePaths.Sibling(p, ".xml");
+                    if (p != null && x != null) { recPng = p; recXml = x; }
                 }
                 
                 // NEW: If still not found, search for any OTHER PNG+XML pair (different from notes and X/O slots)
@@ -1004,12 +1004,12 @@ public class NoteStyle
                 {
                     try
                     {
-                        var pngFiles = Directory.GetFiles(folderPath, "*.png", SearchOption.TopDirectoryOnly);
+                        var pngFiles = CaseInsensitivePaths.FilesWithExtension(folderPath, ".png");
                         foreach (var png in pngFiles)
                         {
                             if (IsReservedVariantAtlas(png)) continue;
-                            string xml = Path.ChangeExtension(png, ".xml");
-                            if (File.Exists(xml) && png != notePng)
+                            string? xml = CaseInsensitivePaths.Sibling(png, ".xml");
+                            if (xml != null && png != notePng)
                             {
                                 recPng = png;
                                 recXml = xml;
@@ -1234,7 +1234,7 @@ public class NoteStyle
             // ── Optional skin.json — per-skin configuration ───────────────────
             // Supports: { "fps": [12, 24, 24, 12], "noteScale": 0.7, "receptorScale": 0.7, "colorizeByLane": true }
             // fps array order: [static, press, confirm, confirmHold]
-            string skinJson = Path.Combine(folderPath, "skin.json");
+            string skinJson = CaseInsensitivePaths.Find(folderPath, "skin.json");
             bool? skinColorize = null;
             if (File.Exists(skinJson))
             {
@@ -1307,13 +1307,13 @@ public class NoteStyle
             // ── Optional funkin.json — FMM v1.1 holdNoteCover support ──────────
             // Check for Assets/data/notestyles/funkin.json or just funkin.json
             string[] jsonPaths = {
-                Path.Combine(folderPath, "Assets", "data", "notestyles", "funkin.json"),
-                Path.Combine(folderPath, "funkin.json")
+                CaseInsensitivePaths.ResolveFile(folderPath, "Assets", "data", "notestyles", "funkin.json") ?? "",
+                CaseInsensitivePaths.Find(folderPath, "funkin.json")
             };
             
             foreach (var jsonPath in jsonPaths)
             {
-                if (!File.Exists(jsonPath)) continue;
+                if (jsonPath.Length == 0 || !File.Exists(jsonPath)) continue;
                 
                 try
                 {
@@ -1343,17 +1343,17 @@ public class NoteStyle
                             string[] parts = assetPath.Split(':');
                             string relativePath = parts.Length > 1 ? parts[1] : parts[0];
                             
-                            string coverPng = Path.Combine(folderPath, "shared", "images", relativePath + ".png");
-                            string coverXml = Path.ChangeExtension(coverPng, ".xml");
+                            string? coverPng = CaseInsensitivePaths.ResolveRelative(folderPath, "shared/images/" + relativePath + ".png");
+                            string? coverXml = CaseInsensitivePaths.Sibling(coverPng, ".xml");
                             
-                            if (!File.Exists(coverPng) || !File.Exists(coverXml))
+                            if (coverPng == null || coverXml == null)
                             {
                                 // Try without "shared/images" prefix
-                                coverPng = Path.Combine(folderPath, relativePath + ".png");
-                                coverXml = Path.ChangeExtension(coverPng, ".xml");
+                                coverPng = CaseInsensitivePaths.ResolveRelative(folderPath, relativePath + ".png");
+                                coverXml = CaseInsensitivePaths.Sibling(coverPng, ".xml");
                             }
                             
-                            if (!File.Exists(coverPng) || !File.Exists(coverXml)) continue;
+                            if (coverPng == null || coverXml == null) continue;
                             
                             // Load texture and atlas
                             Texture2D coverTex;

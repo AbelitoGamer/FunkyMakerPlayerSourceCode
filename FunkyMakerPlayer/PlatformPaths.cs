@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.Collections.Generic;
+using System.Linq;
 using System.Runtime.InteropServices;
 
 namespace FunkyMakerPlayer;
@@ -57,7 +58,12 @@ public static class PlatformPaths
             Directory.CreateDirectory(modsPath);
             Console.WriteLine($"[PlatformPaths] Created mods directory: {modsPath}");
         }
-        
+        if (!_modsCaseNormalized)
+        {
+            _modsCaseNormalized = true;
+            NormalizeModsFolderCase(modsPath);
+        }
+
         return modsPath;
 #else
         // Fork: AppData (default) or next to the exe, chosen in Settings → AUDIO & VIDEO → Move Mods Folder.
@@ -66,310 +72,8 @@ public static class PlatformPaths
     }
     
 #if ANDROID
-    /// <summary>
-    /// Import mods from a user-selected folder (via SAF) to app storage.
-    /// This imports levels, notestyles, notesplashes, fonts, and countdowns.
-    /// </summary>
-    public static void ImportFromCustomFolder(Android.Net.Uri folderUri)
-    {
-        try
-        {
-            Console.WriteLine($"[PlatformPaths] ===  IMPORT START ===");
-            Console.WriteLine($"[PlatformPaths] Importing from URI: {folderUri}");
-            
-            var context = Android.App.Application.Context;
-            
-            // Use AndroidX DocumentFile to navigate the selected folder
-            var rootFolder = AndroidX.DocumentFile.Provider.DocumentFile.FromTreeUri(context, folderUri);
-            if (rootFolder == null || !rootFolder.Exists())
-            {
-                Console.WriteLine($"[PlatformPaths] ERROR: Cannot access selected folder");
-                return;
-            }
-            
-            Console.WriteLine($"[PlatformPaths] Root folder: {rootFolder.Name}");
-            
-            // Find the mods folder
-            var modsFolder = FindModsFolder(rootFolder);
-            if (modsFolder == null)
-            {
-                Console.WriteLine($"[PlatformPaths] ERROR: No mods folder found");
-                Console.WriteLine($"[PlatformPaths] Please select a folder containing 'mods/' subdirectory");
-                return;
-            }
-            
-            Console.WriteLine($"[PlatformPaths] Found mods folder: {modsFolder.Name}");
-            
-            int totalImported = 0;
-            
-            // Import levels
-            var levelsFolder = FindSubfolder(modsFolder, "levels");
-            if (levelsFolder != null)
-            {
-                Console.WriteLine($"[PlatformPaths] --- Importing levels ---");
-                int count = ImportLevelFiles(context, levelsFolder, GetLevelsPath());
-                Console.WriteLine($"[PlatformPaths] Imported {count} levels");
-                totalImported += count;
-            }
-            
-            // Import notestyles
-            var notestylesFolder = FindSubfolder(modsFolder, "notestyles");
-            if (notestylesFolder != null)
-            {
-                Console.WriteLine($"[PlatformPaths] --- Importing notestyles ---");
-                int count = ImportFolderContents(context, notestylesFolder, GetNoteStylesPath());
-                Console.WriteLine($"[PlatformPaths] Imported {count} notestyle items");
-                totalImported += count;
-            }
-            
-            // Import notesplashes
-            var notesplashesFolder = FindSubfolder(modsFolder, "notesplashes");
-            if (notesplashesFolder != null)
-            {
-                Console.WriteLine($"[PlatformPaths] --- Importing notesplashes ---");
-                int count = ImportFolderContents(context, notesplashesFolder, GetNoteSplashesPath());
-                Console.WriteLine($"[PlatformPaths] Imported {count} notesplash items");
-                totalImported += count;
-            }
-            
-            // Import fonts
-            var fontsFolder = FindSubfolder(modsFolder, "fonts");
-            if (fontsFolder != null)
-            {
-                Console.WriteLine($"[PlatformPaths] --- Importing fonts ---");
-                int count = ImportFolderContents(context, fontsFolder, GetFontsPath());
-                Console.WriteLine($"[PlatformPaths] Imported {count} font items");
-                totalImported += count;
-            }
-            
-            // Import countdowns
-            var countdownsFolder = FindSubfolder(modsFolder, "countdowns");
-            if (countdownsFolder != null)
-            {
-                Console.WriteLine($"[PlatformPaths] --- Importing countdowns ---");
-                int count = ImportFolderContents(context, countdownsFolder, GetCountdownsPath());
-                Console.WriteLine($"[PlatformPaths] Imported {count} countdown items");
-                totalImported += count;
-            }
+    // The FOLDER ACCESS import (SAF folder → app storage) lives in ModsImport.cs.
 
-            // Import custom characters
-            var charactersFolder = FindSubfolder(modsFolder, "characters");
-            if (charactersFolder != null)
-            {
-                Console.WriteLine($"[PlatformPaths] --- Importing characters ---");
-                int count = ImportFolderContents(context, charactersFolder, GetCharactersPath());
-                Console.WriteLine($"[PlatformPaths] Imported {count} character items");
-                totalImported += count;
-            }
-
-            // Import osu! songs (fork): extracted set folders or .osz / .osk files (the Freeplay
-            // scan imports loose archives found in mods/osu).
-            var osuFolder = FindSubfolder(modsFolder, "osu");
-            if (osuFolder != null)
-            {
-                Console.WriteLine($"[PlatformPaths] --- Importing osu! songs ---");
-                int count = ImportFolderContents(context, osuFolder, FunkyMakerPlayer.Osu.OsuLibrary.RootFolder);
-                Console.WriteLine($"[PlatformPaths] Imported {count} osu! items");
-                totalImported += count;
-            }
-            
-            Console.WriteLine($"[PlatformPaths] === IMPORT COMPLETE: {totalImported} total items ===");
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[PlatformPaths] ERROR importing: {ex.Message}");
-            Console.WriteLine($"[PlatformPaths] Stack: {ex.StackTrace}");
-        }
-    }
-    
-    /// <summary>
-    /// Find the mods folder in the selected directory
-    /// </summary>
-    private static AndroidX.DocumentFile.Provider.DocumentFile? FindModsFolder(AndroidX.DocumentFile.Provider.DocumentFile rootFolder)
-    {
-        try
-        {
-            var files = rootFolder.ListFiles();
-            if (files == null) return null;
-            
-            // Check if root folder is already named "mods"
-            if (rootFolder.Name?.Equals("mods", StringComparison.OrdinalIgnoreCase) == true)
-            {
-                Console.WriteLine($"[PlatformPaths] Root folder is 'mods'");
-                return rootFolder;
-            }
-            
-            // Look for mods subfolder
-            foreach (var item in files)
-            {
-                if (item.IsDirectory && item.Name?.Equals("mods", StringComparison.OrdinalIgnoreCase) == true)
-                {
-                    Console.WriteLine($"[PlatformPaths] Found 'mods' subfolder");
-                    return item;
-                }
-            }
-            
-            Console.WriteLine($"[PlatformPaths] No 'mods' folder found");
-            return null;
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[PlatformPaths] Error finding mods folder: {ex.Message}");
-            return null;
-        }
-    }
-    
-    /// <summary>
-    /// Find a subfolder by name
-    /// </summary>
-    private static AndroidX.DocumentFile.Provider.DocumentFile? FindSubfolder(AndroidX.DocumentFile.Provider.DocumentFile parentFolder, string folderName)
-    {
-        try
-        {
-            var files = parentFolder.ListFiles();
-            if (files == null) return null;
-            
-            foreach (var item in files)
-            {
-                if (item.IsDirectory && item.Name?.Equals(folderName, StringComparison.OrdinalIgnoreCase) == true)
-                {
-                    return item;
-                }
-            }
-            
-            return null;
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[PlatformPaths] Error finding subfolder {folderName}: {ex.Message}");
-            return null;
-        }
-    }
-    
-    /// <summary>
-    /// Import all files from a folder (recursively)
-    /// Used for notestyles, notesplashes, fonts, countdowns
-    /// </summary>
-    private static int ImportFolderContents(Android.Content.Context context, AndroidX.DocumentFile.Provider.DocumentFile sourceFolder, string destPath)
-    {
-        int count = 0;
-        
-        try
-        {
-            var files = sourceFolder.ListFiles();
-            if (files == null) return 0;
-            
-            foreach (var item in files)
-            {
-                if (item.IsFile)
-                {
-                    var fileName = SanitizeSafName(item.Name, "unknown");
-                    var destFile = Path.Combine(destPath, fileName);
-                    
-                    // Check if already exists
-                    if (File.Exists(destFile))
-                    {
-                        var existingSize = new FileInfo(destFile).Length;
-                        var sourceSize = item.Length();
-                        
-                        if (existingSize == sourceSize)
-                        {
-                            Console.WriteLine($"[PlatformPaths] Skipped (exists): {fileName}");
-                            continue;
-                        }
-                    }
-                    
-                    // Copy file
-                    using var inputStream = context.ContentResolver?.OpenInputStream(item.Uri);
-                    if (inputStream != null)
-                    {
-                        using var outputStream = File.Create(destFile);
-                        inputStream.CopyTo(outputStream);
-                        Console.WriteLine($"[PlatformPaths] Imported: {fileName}");
-                        count++;
-                    }
-                }
-                else if (item.IsDirectory)
-                {
-                    // Create subdirectory and import recursively
-                    var subfolderName = SanitizeSafName(item.Name, "unknown");
-                    var destSubfolder = Path.Combine(destPath, subfolderName);
-                    
-                    if (!Directory.Exists(destSubfolder))
-                    {
-                        Directory.CreateDirectory(destSubfolder);
-                        Console.WriteLine($"[PlatformPaths] Created subfolder: {subfolderName}");
-                    }
-                    
-                    count += ImportFolderContents(context, item, destSubfolder);
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[PlatformPaths] Error importing folder contents: {ex.Message}");
-        }
-        
-        return count;
-    }
-    
-    /// <summary>
-    /// Import all level files from a DocumentFile folder
-    /// </summary>
-    private static int ImportLevelFiles(Android.Content.Context context, AndroidX.DocumentFile.Provider.DocumentFile sourceFolder, string destPath)
-    {
-        int count = 0;
-        
-        try
-        {
-            var files = sourceFolder.ListFiles();
-            if (files == null) return 0;
-            
-            foreach (var file in files)
-            {
-                if (file.IsFile && IsLevelFile(file.Name))
-                {
-                    var fileName = SanitizeSafName(file.Name, "unknown.fnmm");
-                    var destFile = Path.Combine(destPath, fileName);
-                    
-                    // Check if already exists
-                    if (File.Exists(destFile))
-                    {
-                        var existingSize = new FileInfo(destFile).Length;
-                        var sourceSize = file.Length();
-                        
-                        if (existingSize == sourceSize)
-                        {
-                            Console.WriteLine($"[PlatformPaths] Skipped (exists): {fileName}");
-                            continue;
-                        }
-                    }
-                    
-                    // Copy file
-                    using var inputStream = context.ContentResolver?.OpenInputStream(file.Uri);
-                    if (inputStream != null)
-                    {
-                        using var outputStream = File.Create(destFile);
-                        inputStream.CopyTo(outputStream);
-                        Console.WriteLine($"[PlatformPaths] Imported: {fileName}");
-                        count++;
-                    }
-                }
-                else if (file.IsDirectory)
-                {
-                    // Recursively import from subdirectories
-                    count += ImportLevelFiles(context, file, destPath);
-                }
-            }
-        }
-        catch (Exception ex)
-        {
-            Console.WriteLine($"[PlatformPaths] Error importing files: {ex.Message}");
-        }
-        
-        return count;
-    }
-    
     private static string SanitizeSafName(string? raw, string fallback)
     {
         string leaf = string.IsNullOrWhiteSpace(raw) ? fallback : Path.GetFileName(raw.Replace('\\', '/'));
@@ -378,20 +82,57 @@ public static class PlatformPaths
             leaf = leaf.Replace(c, '_');
         return string.IsNullOrWhiteSpace(leaf) ? fallback : leaf;
     }
-
-    /// <summary>
-    /// Check if a filename is a level file
-    /// </summary>
-    private static bool IsLevelFile(string? fileName)
-    {
-        if (string.IsNullOrEmpty(fileName)) return false;
-        
-        return fileName.EndsWith(".fnmm", StringComparison.OrdinalIgnoreCase) ||
-               fileName.EndsWith(".zip",  StringComparison.OrdinalIgnoreCase) ||
-               fileName.EndsWith(".rar",  StringComparison.OrdinalIgnoreCase);
-    }
 #endif
     
+#if ANDROID
+    /// <summary>The mod folders the game reads, by their exact (lower-case) names.</summary>
+    private static readonly string[] ModSubfolders = { "levels", "notestyles", "notesplashes", "fonts", "countdowns", "characters", "osu" };
+
+    private static bool _modsCaseNormalized;
+
+    /// <summary>
+    /// Android's file system is case-sensitive: a mods folder copied from Windows can have "Levels/" or
+    /// "NoteStyles/" next to the "levels/" / "notestyles/" the game reads (and creates), and everything
+    /// in them was ignored. Moves their contents into the lower-case folder (an item that already
+    /// exists there is left where it was, nothing is overwritten) and removes them once empty.
+    /// </summary>
+    private static void NormalizeModsFolderCase(string modsPath)
+    {
+        try
+        {
+            foreach (var dir in Directory.GetDirectories(modsPath))
+            {
+                string name = Path.GetFileName(dir);
+                string? canonical = Array.Find(ModSubfolders, s => s.Equals(name, StringComparison.OrdinalIgnoreCase));
+                if (canonical == null || name == canonical) continue;
+                string target = Path.Combine(modsPath, canonical);
+                Console.WriteLine($"[PlatformPaths] Merging mods/{name} into mods/{canonical}");
+                if (!Directory.Exists(target))
+                {
+                    Directory.Move(dir, target);
+                    continue;
+                }
+                foreach (var entry in Directory.GetFileSystemEntries(dir))
+                {
+                    string dest = Path.Combine(target, Path.GetFileName(entry));
+                    if (File.Exists(dest) || Directory.Exists(dest)) continue; // never overwrite
+                    try
+                    {
+                        if (Directory.Exists(entry)) Directory.Move(entry, dest);
+                        else File.Move(entry, dest);
+                    }
+                    catch (Exception ex) { Console.WriteLine($"[PlatformPaths] Couldn't move {entry}: {ex.Message}"); }
+                }
+                try { if (Directory.GetFileSystemEntries(dir).Length == 0) Directory.Delete(dir); } catch { }
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[PlatformPaths] Mods folder case check failed: {ex.Message}");
+        }
+    }
+#endif
+
     /// <summary>
     /// Get the levels directory path (custom user levels)
     /// </summary>
@@ -602,7 +343,7 @@ public static class PlatformPaths
                 {
                     // For levels, search recursively to find files in mods/levels/ subdirectory
                     var searchOption = category == "levels" ? SearchOption.AllDirectories : SearchOption.TopDirectoryOnly;
-                    var files = Directory.GetFiles(path, $"*{ext}", searchOption);
+                    var files = CaseInsensitivePaths.FilesWithExtension(path, ext, searchOption).ToArray();
                     Console.WriteLine($"[PlatformPaths] Files with extension {ext}: {files.Length}");
                     if (files.Length > 0)
                     {

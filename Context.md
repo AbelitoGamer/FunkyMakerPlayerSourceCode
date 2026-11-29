@@ -2397,6 +2397,20 @@ goal is $0. Workers and R2 don't charge for bandwidth. Playerbase is tiny (≤ 2
       - Over the network (`Protocol.VariantChartOnly = "chartonly"`, announced via `HelloRequest.FnfChartOnly`), holders pack a minimal `.fnmm` ZIP via `FnmmLoader.PackChartOnlyFnmm` containing only `data.json`, `meta.json`, minimal `scene.json` (`landscape`), and `music.ogg` (~3–12 MB instead of 100–250 MB). Receivers cache it in app storage (`chartonly_cache/<hash>.fnmm`, outside `mods/levels/` so Freeplay / `LocalLevelIndex` never scan it) and are never registered as full-level holders (`Member.ChartOnlyHashes`). Toggling the option in a room immediately re-syncs `Hello`, cancels any in-flight download of the old variant, and requests the new variant if needed. Verified with **43/43** passing server tests.
       - **Client toggle sync fix (2026-11-28):** `NetworkManager.ResendProfile(Action? onComplete)` now runs its callback after the server processes `Hello`. `RoomClient.OnChartOnlyModeChanged()` cancels any incompatible in-flight download immediately (`OnTransferDownload` also aborts before saving if `cts.IsCancellationRequested`), calls `ResendProfile`, and *after* `Hello` finishes calls `ReportLevel(Protocol.LevelMissing, 0f)` if still missing so the server swaps pending transfers from `full` ↔ `chartonly` instead of re-sending `full`. (Note: `SourceOfficial` levels always download the full `.fnmm` from `/api/verified_levels/{id}/download` and only apply `chartOnly` when loading in `Game1.LevelLoad.cs`.)
       - **Worker server checklist (`FunkyMakerTransferServer/worker/`, separate repo):** for `Chart Only` to only transfer chart + song on Protocol 4/5: (1) accept `fnfChartOnly` in `HelloRequest` and update the active room member's `fnfChartOnly` flag whenever `Hello` is resent (not only on `CreateRoom`/`JoinRoom`), (2) key R2 / transfer cache by `(hash, variant)` (`full` vs `chartonly`, using `X-File-Hash` from `POST /complete` or `PUT /file`), (3) dispatch `TransferUpload` with `variant: "chartonly"` when any missing player has `fnfChartOnly: true` (and `variant: "full"` only for `!fnfChartOnly` players; never push `"full"` to a `fnfChartOnly: true` member), (4) on `SetLevelStatus("missing")`, clear any stale pending `"full"` download for that member and dispatch `"chartonly"` (or request `"chartonly"` upload from a full holder), (5) never add `chartonly` downloaders to full-level `holders`.
+      - **Status / fixes (2026-11-28, reviewed against the code):** the Worker already does all five
+        checklist items (a registry test now plays a whole Mirror round with a Chart-Only receiver). The
+        bugs were client-side: (a) transfer downloads never reported progress (`SetLevelStatus` downloading),
+        and the Worker only keeps a download alive with those reports (it streams R2 without counting),
+        so slow downloads were dropped after `STALL_TIMEOUT_SECONDS` (300 s) and others saw 0 %: the
+        progress callback now calls `ReportProgressThrottled` (every 5 % and at least every 30 s);
+        (b) the chart-only package's `scene.json` had no cameras, unlike the full level loaded in
+        Chart-Only mode (the case that worked): `PackChartOnlyFnmm` now keeps the source scene (cameras
+        and every field, objects / icons emptied; RAR sources rebuild it from the loaded scene), checked
+        on zip / rar / folder levels; (c) the replay's `LevelHash` was the hash of the file played, so a
+        Chart-Only player's replay track was stored under the package's hash and the opponent's track
+        was never found: online it's the round's level hash now (and replays find
+        `chartonly_cache/<hash>.fnmm`); (d) switching Chart Only off while the package was still arriving
+        left the level "downloading" forever: it now asks for the full level.
 
 ### 12.0 Server URL, testing two windows
 
@@ -2614,6 +2628,20 @@ old clients never see a vote window (the vote then closes after 30 s and counts 
 - **Too big to send**: the server drops levels over `MaxUploadBytes` from the room list; the song select
   now lists your own ones at the end ("TOO BIG TO SEND", greyed out, `RoomClient.TooHeavy`) and picking
   one opens a window explaining the limit (`_pickNotice`) instead of hiding them.
+- **osu! sets too big with their video (2026-11-28)**: a set whose full size is over `MaxUploadBytes` but
+  fits without the video is sent to **everybody** as `novideo` (server `variantFor` / `osuOnlyWithoutVideo`,
+  plus a chat line), never as `full` (the holder used to get the "too big" error while packing, and the
+  room waited for the 5 min stall timeout). The picker's confirm window says so ("TOO HEAVY WITH ITS
+  VIDEO": nobody who downloads it sees the video) with a PLAY WITHOUT VIDEO button. Any upload the
+  holder's game can't make (packing failed, file gone, too big) is reported with the hub method
+  `AbortUpload(transferId, token, reason)` → `failTransfer` (next holder, or the pick is dropped).
+- **Online windows (2026-11-28)**: kick confirm, "your song was dropped", the song vote and the song
+  select's pick confirm / can't-pick notice all use `MultiplayerMenu.DrawModal` (Rooms.cs), the Discord
+  login window's look (accent border, upper-case title, wrapped text, [secondary] [primary] buttons, a
+  `<id>-panel` click target so clicks on it don't fall through). Bug fixed: the kick and dropped-song
+  windows reset `_inputCooldown` every frame while open, so a click / key only registered on one frame
+  every 0.15 s and they practically couldn't be closed; the cooldown is now set only when they close.
+  ESC / Android back / a click outside close them.
 - **Downloaded vs imported**: song select sections are SHARED / YOUR LEVELS (imported by you),
   DOWNLOADED LEVELS (`LocalLevel.Received`: FNF in `levels/Received/`, osu! sets listed in
   `received_osu_sets.txt` by `OsuLibrary.MarkReceived`), then other players' levels.
@@ -2709,9 +2737,28 @@ old clients never see a vote window (the vote then closes after 30 s and counts 
   file picker, SAF, permissions, and crash dialog.
 - `PlatformPaths.GetModsBasePath()` returns the app's external files dir
   (`GetExternalFilesDir(null)`) + `mods` (falling back to internal files).
-- `ImportFromCustomFolder(uri)` uses AndroidX `DocumentFile` to copy
-  `mods/levels`, `notestyles`, `notesplashes`, `fonts`, `countdowns` into app
-  storage.
+- **FOLDER ACCESS import = `ModsImport.cs`** (rewritten 2026-11-28; it replaced
+  `PlatformPaths.ImportFromCustomFolder` and its AndroidX `DocumentFile` helpers). `MainActivity`
+  calls `ModsImport.TryBegin()` on the UI thread, then `ModsImport.Run(treeUri)` on a background
+  thread; `ModsHelpScreen` (shown by Game1 while `ModsImport.NeedsScreen`) draws the progress and,
+  at the end, a per-category summary with a DONE button; the screen is kept on while copying.
+  - **Bug it fixed (reported 2026-11-28: "only FNF songs and the default arrows import; no osu!
+    songs, splashes, countdowns, osu! skins")**: since 2026-11-27 (`369abed`) the import ran in the
+    background with nothing on screen until the end (before, it froze the game until done). It
+    copied `levels` first, the biggest part, and Freeplay rescans when opened, so the songs showed
+    up while the rest wasn't copied yet; the player left and Android froze the app. It was **not**
+    letter case (the 2026-11-28 `CaseInsensitivePaths` pass below is still right, but wasn't this).
+  - How it copies: one `DocumentsContract` children query per folder (id, name, MIME, size), a full
+    scan first (real totals), then the copy. Order: notestyles, notesplashes, countdowns, fonts,
+    characters, levels, osu (small first). Every file on its own try (counted as failed, the rest
+    goes on; the first 4 errors are listed), written as `<file>.part` and renamed when complete,
+    skipped when the same size is already there. Category folders match in any case, and both
+    `Levels/` and `levels/` are read. The picked folder may be the one with `mods/` inside, `mods`
+    itself, or a mods folder with another name (it has `levels/`, `notestyles/`...).
+  - `levels/`: `.fnmm` / `.zip` / `.rar` anywhere go straight into `levels/` (as before), an
+    unpacked level folder (`data.json` / `meta.json`) is copied whole (was dropped), `Backups/`
+    (editor backups) is skipped (was flattened into `levels/`).
+  - Preview on desktop: `FMP_OPEN=importing` / `imported` (fake data).
 - `OpenFilePickerAsync()` saves a picked level into `mods/levels`; it accepts
   `.fnmm`, `.zip` and `.rar` (MIME filter includes zip/rar variants and `*/*`).
 - `GetAssetsPath()` returns the APK asset root `Assets`; assets are extracted
@@ -3209,9 +3256,25 @@ ppy/osu (MIT): `LegacyBeatmapDecoder`, `ConvertHitObjectParser`, `ManiaBeatmapCo
   - *Import*: each .osu is parsed in its own try/catch, so non-mania difficulties no longer
     abort the set. .osz/.osk files dropped loose into mods/osu are imported by `ScanSets`
     (`ImportLooseArchives`). Freeplay's `OnLevelsImported` routes .osz/.osk from the Android
-    picker to `OsuLibrary.Import`. The SAF folder import copies `mods/osu` too.
+    picker to `OsuLibrary.Import`. The SAF folder import copies `mods/osu` too (`ModsImport.cs`;
+    the reported "osu! songs / splashes / countdowns don't import on Android" was that import, see
+    §Android "FOLDER ACCESS import", not letter case).
   - *Android paths*: `CaseInsensitivePaths` (HasFileWithExtension / Find) is used for splash,
     note-style and countdown listing and loading (the Android filesystem is case-sensitive).
+    **(2026-11-28) Now everywhere a mod is read:** unpacked level folders and extracted RAR levels
+    (`FnmmLoader.LoadFromDirectory` / `WithLevelFiles` / `TryLoadChartData` / `PackChartOnlyFnmm`,
+    `FnmmConverter.ConvertDirectoryIfNeeded`, Freeplay's folder listing: `Data.json`, `Music.OGG`,
+    `Sprites/`, `0.PNG` used to fail on Android only), note styles (`fmm.png`/`.xml` pairs, any PNG+XML
+    pair, `config.json`, `skin.json`, `funkin.json` hold covers), characters (`sprite.json`,
+    `character.json`, `N.png`, `icon/`), fonts (`main.otf` / `MilkyNice.otf` lookups), osu! (`*.osu`,
+    `*.osb` listings). New helpers: `FindDir`, `FilesWithExtension` (use it instead of
+    `Directory.EnumerateFiles(dir, "*.png")`, whose pattern is case-sensitive on Android), `FilesNamed`,
+    `ResolveRelative`, `Sibling` (the `.xml` next to a `.PNG`). Android also merges differently-cased
+    mod folders (`Levels/`, `NoteStyles/`... copied from Windows next to the lower-case ones the game
+    creates) into the lower-case folder once per start (`PlatformPaths.NormalizeModsFolderCase`, never
+    overwrites). Verified on a case-sensitive NTFS folder (`fsutil file setCaseSensitiveInfo`): a level
+    folder renamed to `Data.JSON` / `Music.OGG` / `Sprites/*/Sprite.Json` / `*.PNG` loads identically.
+    Rule: new code that reads a mod file by name must go through `CaseInsensitivePaths`.
   - *Android Freeplay*: a tap selects only on release without a drag; a drag scrolls the list.
     The drag-and-drop footer has no hit area on Android, and its texts say "TAP TO IMPORT".
   - Verified on a real phone (Galaxy A36, Android 17, via adb, 2026-11-21): Lagtrain storyboard
@@ -3354,9 +3417,9 @@ back gesture = Esc.)
 |---|---|
 | Up/Down | navigate items |
 | Left/Right | adjust focused value, otherwise switch tab (not while searching) |
-| Enter / Space | toggle / run action / focus an adjustable row (Space types while searching) |
-| letters / digits | type into the search box (desktop); Backspace edits, Ctrl+Backspace clears |
-| Esc | release focus → clear search → back |
+| Enter / Space | toggle / run action / focus an adjustable row |
+| click the search box | focus it (2026-11-28): only then do letters / digits / Space go into it; Backspace edits, Ctrl+Backspace clears; Enter, Esc, a click elsewhere, a tab change or closing the settings leave it (the results stay). Before, typing went to the box from anywhere and its text entry stayed on, so gameplay keys pressed with the settings open over a live online match ended up in it |
+| Esc | leave the search box → release focus → clear search → back |
 
 ### Chart Editor
 

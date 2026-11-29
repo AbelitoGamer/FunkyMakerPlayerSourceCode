@@ -89,7 +89,7 @@ public static class OsuLevelLoader
             // The set's .osb (shared by every difficulty) first, then this difficulty's [Events].
             var lines = new List<string>();
             var vars = new List<(string, string)>();
-            string? osb = Directory.EnumerateFiles(folder, "*.osb").FirstOrDefault();
+            string? osb = CaseInsensitivePaths.FilesWithExtension(folder, ".osb").FirstOrDefault();
             if (osb != null) ReadOsb(File.ReadAllText(osb), lines, vars);
             lines.AddRange(map.EventLines);
             vars.AddRange(map.Variables);

@@ -76,16 +76,16 @@ public static class CharacterLibrary
             if (string.IsNullOrWhiteSpace(folderName) || folderName.StartsWith("."))
                 continue;
 
-            string sprJsonPath = Path.Combine(dir, "sprite.json");
-            string metaPath = Path.Combine(dir, "character.json");
-            string frame0Path = Path.Combine(dir, "0.png");
+            string sprJsonPath = CaseInsensitivePaths.Find(dir, "sprite.json");
+            string metaPath = CaseInsensitivePaths.Find(dir, "character.json");
+            string frame0Path = CaseInsensitivePaths.Find(dir, "0.png");
 
             if (File.Exists(sprJsonPath) && File.Exists(frame0Path))
             {
                 CharacterMetadata? meta = TryReadMetadata(metaPath);
-                bool hasIcon = Directory.Exists(Path.Combine(dir, "icon"))
-                            && File.Exists(Path.Combine(dir, "icon", "sprite.json"))
-                            && File.Exists(Path.Combine(dir, "icon", "0.png"));
+                bool hasIcon = Directory.Exists(CaseInsensitivePaths.FindDir(dir, "icon"))
+                            && CaseInsensitivePaths.ResolveFile(dir, "icon", "sprite.json") != null
+                            && CaseInsensitivePaths.ResolveFile(dir, "icon", "0.png") != null;
 
                 int idleH = meta?.IdleHeight ?? 0;
                 if (idleH <= 0 && TryReadPngDimensions(frame0Path, out _, out int h0))
@@ -145,7 +145,7 @@ public static class CharacterLibrary
     {
         if (Directory.Exists(path))
         {
-            if (File.Exists(Path.Combine(path, "sprite.json")) && File.Exists(Path.Combine(path, "0.png")))
+            if (File.Exists(CaseInsensitivePaths.Find(path, "sprite.json")) && File.Exists(CaseInsensitivePaths.Find(path, "0.png")))
                 return ImportFromBakedFolder(path);
             if (SpritemapCharacterImporter.IsSpritemapFolder(path))
                 return SpritemapCharacterImporter.ImportFromPath(path);
@@ -239,7 +239,7 @@ public static class CharacterLibrary
     private static string FindBestCharacterSubdirectory(string rootDir)
     {
         if (SpritemapCharacterImporter.IsSpritemapFolder(rootDir) ||
-            File.Exists(Path.Combine(rootDir, "sprite.json")) ||
+            File.Exists(CaseInsensitivePaths.Find(rootDir, "sprite.json")) ||
             HasFileWithExtension(rootDir, ".xml"))
         {
             return rootDir;
@@ -248,7 +248,7 @@ public static class CharacterLibrary
         foreach (var sub in Directory.EnumerateDirectories(rootDir, "*", SearchOption.AllDirectories))
         {
             if (SpritemapCharacterImporter.IsSpritemapFolder(sub) ||
-                File.Exists(Path.Combine(sub, "sprite.json")) ||
+                File.Exists(CaseInsensitivePaths.Find(sub, "sprite.json")) ||
                 HasFileWithExtension(sub, ".xml"))
             {
                 return sub;
@@ -260,15 +260,15 @@ public static class CharacterLibrary
 
     public static CharacterProject ImportFromBakedFolder(string dir)
     {
-        string sprJson = Path.Combine(dir, "sprite.json");
+        string sprJson = CaseInsensitivePaths.Find(dir, "sprite.json");
         var def = JsonSerializer.Deserialize<FnmmSprite>(File.ReadAllText(sprJson))
             ?? throw new InvalidOperationException("Invalid sprite.json");
-        var meta = TryReadMetadata(Path.Combine(dir, "character.json"));
+        var meta = TryReadMetadata(CaseInsensitivePaths.Find(dir, "character.json"));
 
         var frames = new List<byte[]>();
         for (int i = 0; ; i++)
         {
-            string fp = Path.Combine(dir, $"{i}.png");
+            string fp = CaseInsensitivePaths.Find(dir, $"{i}.png");
             if (!File.Exists(fp)) break;
             frames.Add(File.ReadAllBytes(fp));
         }
@@ -281,9 +281,9 @@ public static class CharacterLibrary
             frames,
             meta);
 
-        string iconDir = Path.Combine(dir, "icon");
-        string icon0 = Path.Combine(iconDir, "0.png");
-        string icon1 = Path.Combine(iconDir, "1.png");
+        string iconDir = CaseInsensitivePaths.FindDir(dir, "icon");
+        string icon0 = CaseInsensitivePaths.Find(iconDir, "0.png");
+        string icon1 = CaseInsensitivePaths.Find(iconDir, "1.png");
         if (File.Exists(icon0))
         {
             proj.IconNormal = Image.Load<Rgba32>(icon0);
@@ -687,17 +687,17 @@ public static class CharacterLibrary
     {
         if (string.IsNullOrWhiteSpace(slug)) return null;
         string root = PlatformPaths.GetCharactersPath();
-        string dir = Path.Combine(root, slug);
+        string dir = CaseInsensitivePaths.FindDir(root, slug);
         if (!Directory.Exists(dir))
         {
             string san = SanitizeSlug(slug);
-            dir = Path.Combine(root, san);
+            dir = CaseInsensitivePaths.FindDir(root, san);
             if (!Directory.Exists(dir))
                 return null;
         }
 
-        string sprJsonPath = Path.Combine(dir, "sprite.json");
-        string frame0Path = Path.Combine(dir, "0.png");
+        string sprJsonPath = CaseInsensitivePaths.Find(dir, "sprite.json");
+        string frame0Path = CaseInsensitivePaths.Find(dir, "0.png");
 
         if (!File.Exists(sprJsonPath) || !File.Exists(frame0Path))
         {
@@ -718,7 +718,7 @@ public static class CharacterLibrary
         {
             var def = JsonSerializer.Deserialize<FnmmSprite>(File.ReadAllText(sprJsonPath))
                 ?? throw new InvalidOperationException("Invalid sprite.json");
-            var meta = TryReadMetadata(Path.Combine(dir, "character.json")) ?? new CharacterMetadata
+            var meta = TryReadMetadata(CaseInsensitivePaths.Find(dir, "character.json")) ?? new CharacterMetadata
             {
                 Slug = slug,
                 Name = SparrowCharacterImporter.CleanDisplayName(slug),
@@ -727,7 +727,7 @@ public static class CharacterLibrary
             var frames = new List<byte[]>();
             for (int i = 0; ; i++)
             {
-                string fp = Path.Combine(dir, $"{i}.png");
+                string fp = CaseInsensitivePaths.Find(dir, $"{i}.png");
                 if (!File.Exists(fp)) break;
                 frames.Add(File.ReadAllBytes(fp));
             }
@@ -742,14 +742,14 @@ public static class CharacterLibrary
 
             FnmmSprite? iconSpr = null;
             List<byte[]>? iconFrames = null;
-            string iconDir = Path.Combine(dir, "icon");
-            string iconJson = Path.Combine(iconDir, "sprite.json");
-            string icon0 = Path.Combine(iconDir, "0.png");
+            string iconDir = CaseInsensitivePaths.FindDir(dir, "icon");
+            string iconJson = CaseInsensitivePaths.Find(iconDir, "sprite.json");
+            string icon0 = CaseInsensitivePaths.Find(iconDir, "0.png");
             if (File.Exists(iconJson) && File.Exists(icon0))
             {
                 iconSpr = JsonSerializer.Deserialize<FnmmSprite>(File.ReadAllText(iconJson));
                 iconFrames = new List<byte[]> { File.ReadAllBytes(icon0) };
-                string icon1 = Path.Combine(iconDir, "1.png");
+                string icon1 = CaseInsensitivePaths.Find(iconDir, "1.png");
                 iconFrames.Add(File.Exists(icon1) ? File.ReadAllBytes(icon1) : iconFrames[0]);
             }
 

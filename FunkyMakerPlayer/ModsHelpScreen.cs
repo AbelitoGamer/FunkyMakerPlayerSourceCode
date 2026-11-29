@@ -17,8 +17,8 @@ namespace FunkyMakerPlayer
     public class ModsHelpScreen
     {
         private readonly UiDraw _ui;
-        private Rectangle _backBounds, _pickBounds;
-        private bool _backHover, _pickHover;
+        private Rectangle _backBounds, _pickBounds, _doneBounds;
+        private bool _backHover, _pickHover, _doneHover;
         private MouseState _prevMouse;
         private KeyboardState _prevKb;
         private float _openTime;
@@ -75,6 +75,21 @@ namespace FunkyMakerPlayer
             _prevMouse = ms;
             _prevKb = kb;
 
+            // Import in progress / its summary (ModsImport): nothing to do while copying (leaving
+            // the game would stop it), DONE / back closes the summary.
+            if (ModsImport.NeedsScreen)
+            {
+                _doneHover = _doneBounds.Contains(ms.Position);
+                if (!ModsImport.Running &&
+                    (Pressed(Keys.Escape) || Pressed(Keys.Back) || Pressed(Keys.Enter) || (clicked && _doneHover)))
+                {
+                    UiSfx.Play(UiSound.Confirm);
+                    ModsImport.Dismiss();
+                    IsVisible = false;
+                }
+                return;
+            }
+
             if (Pressed(Keys.Escape) || Pressed(Keys.Back) || (clicked && _backHover))
             {
                 UiSfx.Play(UiSound.Back);
@@ -97,6 +112,12 @@ namespace FunkyMakerPlayer
             Color green = new Color(70, 220, 140);
 
             _ui.Rect(sb, 0, 0, sw, sh, new Color(20, 18, 28));
+
+            if (ModsImport.NeedsScreen)
+            {
+                DrawImport(sb, sw, sh, s, ModsImport.Get());
+                return;
+            }
 
             int margin = UiScale.Px(28, s);
             int top = UiScale.Px(20, s);
@@ -204,6 +225,115 @@ namespace FunkyMakerPlayer
                 }
             }
         }
+
+        /// <summary>Progress while <see cref="ModsImport"/> copies, then what each category got.</summary>
+        private void DrawImport(SpriteBatch sb, int sw, int sh, float s, ModsImport.Snapshot st)
+        {
+            Color gold = new Color(255, 215, 0);
+            Color green = new Color(70, 220, 140);
+            Color red = new Color(255, 90, 90);
+            Color dim = Color.White * 0.5f;
+
+            int margin = UiScale.Px(28, s);
+            int areaW = Math.Min(sw - margin * 2, UiScale.Px(900, s));
+            int areaX = (sw - areaW) / 2;
+            float y = UiScale.Px(22, s);
+
+            string title = st.Running ? "IMPORTING MODS" : st.Fatal != null ? "IMPORT FAILED" : "IMPORT FINISHED";
+            Color titleColor = st.Running ? gold : st.Fatal != null ? red : green;
+            int titleFont = UiScale.FontPx(34, s);
+            var tsz = _ui.Measure(title, titleFont);
+            _ui.Text(sb, title, new Vector2((sw - tsz.X) / 2f, y), titleColor, titleFont);
+            y += tsz.Y + UiScale.Px(6, s);
+
+            int copied = 0, skipped = 0, failed = 0;
+            foreach (var c in st.Categories) { copied += c.Copied; skipped += c.Skipped; failed += c.Failed; }
+            string sub = st.Running
+                ? "Keep the game open until it finishes."
+                : st.Fatal ?? $"{copied} copied, {skipped} already there" + (failed > 0 ? $", {failed} failed" : "");
+            int subFont = UiScale.FontPx(17, s);
+            foreach (var line in Wrap(sub, subFont, areaW))
+            {
+                var lsz = _ui.Measure(line, subFont);
+                _ui.Text(sb, line, new Vector2((sw - lsz.X) / 2f, y), st.Running ? Color.White * 0.75f : st.Fatal != null ? red : Color.White * 0.75f, subFont);
+                y += lsz.Y + UiScale.Px(2, s);
+            }
+            y += UiScale.Px(14, s);
+
+            int bodyFont = UiScale.FontPx(16, s);
+            float lineH = _ui.Measure("Ag", bodyFont).Y + UiScale.Px(4, s);
+
+            if (st.Running)
+            {
+                // Phase, bar, counts, current file
+                _ui.Text(sb, _ui.Truncate(st.Phase, bodyFont, areaW), new Vector2(areaX, y), Color.White * 0.9f, bodyFont);
+                y += lineH;
+                int barH = UiScale.Px(18, s, 12);
+                var bar = new Rectangle(areaX, (int)y, areaW, barH);
+                _ui.Rect(sb, bar, new Color(40, 36, 58));
+                float frac = st.TotalBytes > 0 ? (float)st.DoneBytes / st.TotalBytes
+                           : st.TotalFiles > 0 ? (float)st.DoneFiles / st.TotalFiles : 0f;
+                frac = MathHelper.Clamp(frac, 0f, 1f);
+                _ui.Rect(sb, bar.X, bar.Y, (int)(bar.Width * frac), bar.Height, green);
+                Border(sb, bar, Color.White * 0.2f);
+                y += barH + UiScale.Px(6, s);
+                string counts = st.TotalFiles > 0
+                    ? $"{st.DoneFiles} / {st.TotalFiles} files  ·  {Mb(st.DoneBytes)} / {Mb(st.TotalBytes)}"
+                    : "Reading your folder...";
+                _ui.Text(sb, counts, new Vector2(areaX, y), Color.White * 0.7f, bodyFont);
+                y += lineH;
+                if (st.Current.Length > 0)
+                {
+                    _ui.Text(sb, _ui.Truncate(st.Current, bodyFont, areaW), new Vector2(areaX, y), dim, bodyFont);
+                    y += lineH;
+                }
+                y += UiScale.Px(10, s);
+            }
+
+            // One row per category
+            int rowH = (int)(lineH + UiScale.Px(8, s));
+            foreach (var c in st.Categories)
+            {
+                var r = new Rectangle(areaX, (int)y, areaW, rowH);
+                _ui.Rect(sb, r, new Color(28, 26, 42));
+                int pad = UiScale.Px(12, s);
+                _ui.LeftText(sb, c.Label, r, c.Found ? Color.White : dim, bodyFont, pad);
+                string status;
+                Color sc;
+                if (!c.Found) { status = "not in your folder"; sc = dim; }
+                else if (st.Running) { status = c.Files == 1 ? "1 file" : $"{c.Files} files"; sc = Color.White * 0.7f; }
+                else
+                {
+                    status = c.Files == 0 ? "empty"
+                        : $"{c.Copied} copied" + (c.Skipped > 0 ? $" · {c.Skipped} already there" : "") + (c.Failed > 0 ? $" · {c.Failed} failed" : "");
+                    sc = c.Failed > 0 ? red : green;
+                }
+                var ssz = _ui.Measure(status, bodyFont);
+                _ui.Text(sb, status, new Vector2(r.Right - pad - ssz.X, r.Y + (r.Height - ssz.Y) / 2f), sc, bodyFont);
+                y += rowH + UiScale.Px(4, s);
+            }
+
+            if (st.Running) return;
+
+            // Errors (first few), then DONE
+            int btnH = UiScale.Px(56, s, 44);
+            int btnW = Math.Min(UiScale.Px(320, s), sw - margin * 2);
+            _doneBounds = new Rectangle((sw - btnW) / 2, sh - UiScale.Px(18, s) - btnH, btnW, btnH);
+            int errFont = UiScale.FontPx(14, s);
+            float errLine = _ui.Measure("Ag", errFont).Y + UiScale.Px(2, s);
+            y += UiScale.Px(6, s);
+            foreach (var e in st.Errors)
+            {
+                if (y + errLine > _doneBounds.Y - UiScale.Px(8, s)) break;
+                _ui.Text(sb, _ui.Truncate(e, errFont, areaW), new Vector2(areaX, y), red * 0.9f, errFont);
+                y += errLine;
+            }
+            _ui.Rect(sb, _doneBounds, _doneHover ? new Color(40, 150, 95) : new Color(30, 120, 78));
+            _ui.CenterText(sb, "DONE", _doneBounds, Color.White, UiScale.FontPx(24, s));
+        }
+
+        private static string Mb(long bytes) =>
+            bytes >= 1024L * 1024 * 1024 ? $"{bytes / (1024.0 * 1024 * 1024):0.0} GB" : $"{bytes / (1024.0 * 1024):0} MB";
 
         private System.Collections.Generic.List<string> Wrap(string text, int size, float maxW)
         {

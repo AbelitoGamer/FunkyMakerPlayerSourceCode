@@ -94,7 +94,7 @@ public static class OsuLibrary
     private static OsuSet? ReadSet(string folder)
     {
         var diffs = new List<(OsuDifficulty Diff, OsuBeatmap Map)>();
-        foreach (var file in Directory.GetFiles(folder, "*.osu", SearchOption.TopDirectoryOnly))
+        foreach (var file in CaseInsensitivePaths.FilesWithExtension(folder, ".osu"))
         {
             try
             {
@@ -112,7 +112,7 @@ public static class OsuLibrary
         var first = diffs[0].Map;
         var ordered = diffs.OrderBy(d => d.Diff.OverallDifficulty).ThenBy(d => d.Diff.Name, StringComparer.OrdinalIgnoreCase)
             .Select(d => d.Diff).ToList();
-        bool storyboard = Directory.EnumerateFiles(folder, "*.osb").Any() ||
+        bool storyboard = CaseInsensitivePaths.FilesWithExtension(folder, ".osb").Any() ||
                           diffs.Any(d => d.Map.EventLines.Any(l => l.StartsWith("Sprite", StringComparison.Ordinal) || l.StartsWith("Animation", StringComparison.Ordinal)));
         var videos = diffs.Select(d => d.Map.VideoFile).Where(v => !string.IsNullOrWhiteSpace(v))
             .Select(v => v!.Replace('\\', '/')).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -185,7 +185,7 @@ public static class OsuLibrary
         var r = Import(oszPath);
         if (!r.Ok || r.Path == null) { error = r.Message; return null; }
         MarkReceived(r.Path);
-        foreach (var file in Directory.GetFiles(r.Path, "*.osu", SearchOption.TopDirectoryOnly))
+        foreach (var file in CaseInsensitivePaths.FilesWithExtension(r.Path, ".osu"))
             if (string.Equals(Multiplayer.LevelHasher.CalculateHash(file), osuHash, StringComparison.OrdinalIgnoreCase))
             {
                 error = "";

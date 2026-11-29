@@ -121,6 +121,13 @@ public partial class Game1
         // osu!mania difficulties (fork): .osu files in mods/osu
         if (replay.LevelFileName.EndsWith(".osu", StringComparison.OrdinalIgnoreCase) && FindOsuLevelForReplay(replay.LevelHash) is { } osu)
             return osu;
+        // Played online in Chart-Only mode with only the chart-only package on this device.
+        try
+        {
+            string chartOnly = Multiplayer.Rooms.RoomClient.ChartOnlyCachePath(replay.LevelHash);
+            if (File.Exists(chartOnly)) return chartOnly;
+        }
+        catch { }
         return Multiplayer.LevelCache.Instance.WriteTempFileForHash(replay.LevelHash);
     }
 
@@ -359,7 +366,11 @@ public partial class Game1
             Kind = kind,
             MatchId = matchId,
             GameVersion = typeof(Game1).Assembly.GetName().Version?.ToString(3) ?? "",
-            LevelHash = Multiplayer.LevelHasher.CalculateHash(FnmmPath!),
+            // Online: the round's level hash, not the file's (a Chart-Only player's file is the smaller
+            // chart-only package, whose hash differs: the replay tracks are exchanged by level hash).
+            LevelHash = _isMultiplayerMatch && !string.IsNullOrEmpty(_roomMatch?.Song?.Hash)
+                ? _roomMatch!.Song.Hash
+                : Multiplayer.LevelHasher.CalculateHash(FnmmPath!),
             LevelFileName = Path.GetFileName(FnmmPath!),
             LevelName = _isMultiplayerMatch && !string.IsNullOrWhiteSpace(_multiplayerLevelName)
                 ? _multiplayerLevelName!

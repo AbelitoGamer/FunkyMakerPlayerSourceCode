@@ -651,13 +651,22 @@ namespace FunkyMakerPlayer.Platforms.Android
                         Console.WriteLine($"[MainActivity] Error taking persistent permission: {ex.Message}");
                     }
 
-                    // Run SAF tree copy on a background thread to avoid Android 5s UI-thread ANRs
-                    System.Threading.Tasks.Task.Run(() =>
+                    // Copy on a background thread (no ANR); TryBegin first, on this thread, so the
+                    // FOLDER ACCESS screen shows the progress from the very next frame (ModsImport.cs).
+                    if (!ModsImport.TryBegin())
                     {
-                        Console.WriteLine($"[MainActivity] Starting background import from selected folder...");
-                        PlatformPaths.ImportFromCustomFolder(folderUri);
-                        folderCb?.Invoke(folderUri);
-                    });
+                        Console.WriteLine("[MainActivity] An import is already running; ignored");
+                        folderCb?.Invoke(null);
+                    }
+                    else
+                    {
+                        System.Threading.Tasks.Task.Run(() =>
+                        {
+                            Console.WriteLine($"[MainActivity] Starting background import from selected folder...");
+                            ModsImport.Run(folderUri);
+                            folderCb?.Invoke(folderUri);
+                        });
+                    }
                 }
                 else
                 {
