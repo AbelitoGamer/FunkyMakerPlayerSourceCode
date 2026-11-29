@@ -273,8 +273,21 @@ namespace FunkyMakerPlayer.Multiplayer
                 : ("No FNF levels to pick here", restricted.Length > 0 ? restricted : "Put .fnmm / .zip / .rar levels in mods/levels/ or press I to import");
         }
 
-        /// <summary>Song waiting for "are you sure?" (a pick can't be changed once sent), or null.</summary>
-        private (SongSelection Selection, string Title)? _pickConfirm;
+        /// <summary>
+        /// Song waiting for "are you sure?" (a pick can't be changed once sent), or null. NoVideo: an
+        /// osu! set too big for the server with its video: it can only be sent (to everybody) without it.
+        /// </summary>
+        private (SongSelection Selection, string Title, bool NoVideo)? _pickConfirm;
+
+        /// <summary>
+        /// An osu! set that's over the server's limit with its video but fits without it: the server
+        /// sends it to everybody without the video (only the players who already have it see it).
+        /// </summary>
+        private static bool OnlySendableWithoutVideo(OnlineSong song)
+        {
+            long max = NetworkManager.Instance.MaxUploadBytes;
+            return max > 0 && song.SetId.Length > 0 && song.SizeNoVideo > 0 && song.Size > max && song.SizeNoVideo <= max;
+        }
 
         void IOnlineSongSource.Pick(OnlineSong song, float stars, float seconds)
         {
@@ -292,21 +305,20 @@ namespace FunkyMakerPlayer.Multiplayer
             var selection = song.Official
                 ? new SongSelection { Source = Protocol.SourceOfficial, Hash = song.Hash, Name = song.Name, OfficialId = song.OfficialId, Stars = stars, Duration = seconds }
                 : new SongSelection { Source = Protocol.SourceLocal, Hash = song.Hash, Name = song.Name, Stars = stars, Duration = seconds };
-            _pickConfirm = (selection, title);
+            _pickConfirm = (selection, title, !song.Official && OnlySendableWithoutVideo(song));
             _inputCooldown = INPUT_COOLDOWN_TIME;
         }
 
         /// <summary>"Can't pick this song" window (title, headline, explanation), or null.</summary>
         private (string Title, string Headline, string Reason)? _pickNotice;
-        private Rectangle _pickNoticeRect;
 
-        /// <summary>The "can't pick" window: any key / click closes it. True while it's open.</summary>
+        /// <summary>The "can't pick" window: OK / ESC / Enter / a click outside closes it. True while it's open.</summary>
         private bool UpdatePickNotice(KeyboardState kb, MouseState mouse)
         {
             if (_pickNotice == null) return false;
             if (_inputCooldown > 0f) return true;
             string? clicked = ClickedHit(mouse);
-            if (clicked == "notice-ok" || IsKeyPressed(kb, Keys.Enter) || IsKeyPressed(kb, Keys.Escape) || IsKeyPressed(kb, Keys.Back)
+            if (clicked == "notice-ok" || IsKeyPressed(kb, Keys.Enter) || ModalBackPressed(kb)
                 || IsKeyPressed(kb, Keys.Space) || (clicked == null && IsLeftClickReleased(mouse)))
             {
                 _pickNotice = null;
@@ -319,21 +331,9 @@ namespace FunkyMakerPlayer.Multiplayer
         private void DrawPickNotice(SpriteBatch sb, SpriteFont font, Texture2D pixel, int sw, int sh)
         {
             if (_pickNotice is not { } n) return;
-            float uiScale = GetUiScale(sw, sh);
-            sb.Draw(pixel, new Rectangle(0, 0, sw, sh), Color.Black * 0.65f);
-            int w = Math.Min(Px(600, uiScale), sw - 32), h = Px(220, uiScale, 160);
-            int x = (sw - w) / 2, y = (sh - h) / 2;
-            _pickNoticeRect = new Rectangle(x, y, w, h);
-            DrawPanel(sb, pixel, x, y, w, h, BG_MEDIUM, ACCENT_ERROR, 2, ACCENT_ERROR);
-            int pad = Px(20, uiScale, 12);
-            int titleF = FontPx(20, uiScale, 14, 28), textF = FontPx(13, uiScale, 10, 18);
-            DrawCenteredTextInPanel(sb, font, TruncateToWidth(font, n.Headline, w - pad * 2, titleF), x, y + Px(18, uiScale), w, ACCENT_ERROR, titleF, shadow: true);
-            DrawCenteredTextInPanel(sb, font, TruncateToWidth(font, n.Title, w - pad * 2, textF), x, y + Px(56, uiScale), w, TEXT_PRIMARY, textF);
-            var lines = WrapTextToWidth(font, n.Reason, w - pad * 2, textF).Split('\n');
-            for (int i = 0; i < lines.Length && i < 3; i++)
-                DrawCenteredTextInPanel(sb, font, lines[i], x, y + Px(84, uiScale) + i * Px(20, uiScale), w, TEXT_SECONDARY, textF);
-            int bh = Px(36, uiScale, 28), bw = Math.Min(Px(200, uiScale), w - pad * 2);
-            DrawRoomButton(sb, font, pixel, uiScale, "notice-ok", new Rectangle(x + (w - bw) / 2, y + h - pad - bh, bw, bh), "OK", ACCENT_WARNING, strong: true);
+            DrawModal(sb, font, pixel, sw, sh, "notice", ACCENT_ERROR, n.Headline, ACCENT_ERROR,
+                new[] { (n.Title, TEXT_PRIMARY), (n.Reason, TEXT_SECONDARY) },
+                null, new ModalButton("notice-ok", "OK", ACCENT_WARNING, Strong: true));
         }
 
         /// <summary>The confirmation popup over the song select. True while it's open (the picker waits).</summary>
@@ -348,39 +348,35 @@ namespace FunkyMakerPlayer.Multiplayer
                 FunkyMakerPlayer.UI.UiSfx.Play(FunkyMakerPlayer.UI.UiSound.Confirm);
                 SendPick(pending.Selection);
             }
-            else if (clicked == "pick-no" || IsKeyPressed(kb, Keys.Escape)
-                     || IsKeyPressed(kb, Keys.Back) || (clicked == null && IsLeftClickReleased(mouse) && !_pickConfirmRect.Contains(mouse.X, mouse.Y)))
+            else if (clicked == "pick-no" || ModalBackPressed(kb) || (clicked == null && IsLeftClickReleased(mouse)))
             {
                 _pickConfirm = null;
                 FunkyMakerPlayer.UI.UiSfx.Play(FunkyMakerPlayer.UI.UiSound.Back);
             }
-            _inputCooldown = Math.Max(_inputCooldown, _pickConfirm == null ? INPUT_COOLDOWN_TIME : 0f);
+            if (_pickConfirm == null) _inputCooldown = INPUT_COOLDOWN_TIME;
             return true;
         }
-
-        private Rectangle _pickConfirmRect;
 
         private void DrawPickConfirm(SpriteBatch sb, SpriteFont font, Texture2D pixel, int sw, int sh)
         {
             if (_pickConfirm is not { } pending) return;
-            float uiScale = GetUiScale(sw, sh);
-            sb.Draw(pixel, new Rectangle(0, 0, sw, sh), Color.Black * 0.65f);
-            int w = Math.Min(Px(560, uiScale), sw - 32), h = Px(200, uiScale, 150);
-            int x = (sw - w) / 2, y = (sh - h) / 2;
-            _pickConfirmRect = new Rectangle(x, y, w, h);
-            DrawPanel(sb, pixel, x, y, w, h, BG_MEDIUM, ACCENT_WARNING, 2, ACCENT_WARNING);
-            int pad = Px(20, uiScale, 12);
-            int titleF = FontPx(20, uiScale, 14, 28), textF = FontPx(13, uiScale, 10, 18);
-            DrawCenteredTextInPanel(sb, font, "Pick this song?", x, y + Px(18, uiScale), w, TEXT_PRIMARY, titleF, shadow: true);
-            DrawCenteredTextInPanel(sb, font, TruncateToWidth(font, pending.Title, w - pad * 2, textF), x, y + Px(54, uiScale), w, ACCENT_WARNING, textF);
+            var text = new List<(string, Color)> { (pending.Title, TEXT_PRIMARY) };
+            if (pending.NoVideo)
+            {
+                long maxMb = NetworkManager.Instance.MaxUploadBytes / (1024 * 1024);
+                text.Add((Room.HasLocal(pending.Selection.Hash)
+                    ? $"With its video it's bigger than the server allows ({maxMb} MB). It will be sent to the others WITHOUT the video, so they won't see it."
+                    : $"With its video it's bigger than the server allows ({maxMb} MB). The only way to play it is sending it WITHOUT the video, so nobody will see the video (you neither).",
+                    ACCENT_WARNING));
+            }
             bool longSong = pending.Selection.Duration >= Protocol.LongSongSeconds && (Room.State?.Members.Count(m => !m.Spectate) ?? 0) > 1;
-            DrawCenteredTextInPanel(sb, font, longSong
+            text.Add((longSong
                     ? $"It's {Clock(pending.Selection.Duration)} long: the other players vote whether to play it."
                     : "Once confirmed you can't change it for this round.",
-                x, y + Px(82, uiScale), w, longSong ? ACCENT_WARNING : TEXT_SECONDARY, textF);
-            int bh = Px(36, uiScale, 28), bw = (w - pad * 3) / 2, by = y + h - pad - bh;
-            DrawRoomButton(sb, font, pixel, uiScale, "pick-no", new Rectangle(x + pad, by, bw, bh), "Cancel", TEXT_SECONDARY);
-            DrawRoomButton(sb, font, pixel, uiScale, "pick-yes", new Rectangle(x + pad * 2 + bw, by, bw, bh), "CONFIRM", ACCENT_SUCCESS, strong: true);
+                longSong ? ACCENT_WARNING : TEXT_SECONDARY));
+            DrawModal(sb, font, pixel, sw, sh, "pick", ACCENT_WARNING, pending.NoVideo ? "Too heavy with its video" : "Pick this song?", ACCENT_WARNING, text,
+                new ModalButton("pick-no", "Cancel", TEXT_SECONDARY),
+                new ModalButton("pick-yes", pending.NoVideo ? "Play without video" : "Confirm", ACCENT_SUCCESS, Strong: true));
         }
 
         private void SendPick(SongSelection selection)

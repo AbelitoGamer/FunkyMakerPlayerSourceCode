@@ -329,6 +329,7 @@ public partial class Game1
     }
     
     private volatile bool _pendingAndroidModsRefresh;
+    private bool _keepScreenOnForImport;
 
     /// <summary>
     /// Let user pick the mods folder using Storage Access Framework
@@ -360,10 +361,24 @@ public partial class Game1
 
     private void FlushPendingAndroidModsRefresh()
     {
+        // Keep the screen on while a FOLDER ACCESS import copies (a locked phone stops the app).
+        bool importing = ModsImport.Running;
+        if (importing != _keepScreenOnForImport)
+        {
+            _keepScreenOnForImport = importing;
+            try
+            {
+                var window = Microsoft.Xna.Framework.Game.Activity?.Window;
+                if (importing) window?.AddFlags(global::Android.Views.WindowManagerFlags.KeepScreenOn);
+                else window?.ClearFlags(global::Android.Views.WindowManagerFlags.KeepScreenOn);
+            }
+            catch (Exception ex) { Console.WriteLine($"[Game1] Keep screen on: {ex.Message}"); }
+        }
+
         if (!_pendingAndroidModsRefresh) return;
         _pendingAndroidModsRefresh = false;
+        // The FOLDER ACCESS screen shows what was imported (ModsImport); just rescan the lists.
         _freeplay?.Refresh();
-        _freeplay?.ShowToast("Mods folder imported!");
         _levelSelector?.RefreshLevels();
         _multiplayerMenu?.RefreshLevelList();
     }

@@ -602,10 +602,15 @@ namespace FunkyMakerPlayer.Multiplayer.Rooms
             else EnsureSongLevel();
         }
 
+        private long _lastProgressReportTicks;
+
+        /// <summary>Progress to the server every 5 % (and at least every 30 s, so slow downloads don't look stalled).</summary>
         private void ReportProgressThrottled()
         {
-            if (Math.Abs(LevelProgress - _lastReportedProgress) < 0.05f && LevelProgress < 1f) return;
+            long now = Environment.TickCount64;
+            if (Math.Abs(LevelProgress - _lastReportedProgress) < 0.05f && LevelProgress < 1f && now - _lastProgressReportTicks < 30_000) return;
             _lastReportedProgress = LevelProgress;
+            _lastProgressReportTicks = now;
             ReportLevel(Protocol.LevelDownloading, LevelProgress);
         }
 
@@ -616,7 +621,8 @@ namespace FunkyMakerPlayer.Multiplayer.Rooms
             if (state == Protocol.LevelReady && _pendingWatch) TryRaiseMatchLoad();
         }
 
-        private static string ChartOnlyCachePath(string hash) =>
+        /// <summary>Where a received chart-only package of the level <paramref name="hash"/> is kept (outside mods/levels).</summary>
+        public static string ChartOnlyCachePath(string hash) =>
             Path.Combine(MultiplayerSettings.GetStorageDirectory(), "chartonly_cache", SafeFileName($"{hash}.fnmm"));
 
         /// <summary>Called when the player toggles Chart-Only mode (settings or waiting room).</summary>
@@ -672,6 +678,7 @@ namespace FunkyMakerPlayer.Multiplayer.Rooms
             if (local == null || !File.Exists(local.FullPath))
             {
                 Error?.Invoke("The server asked for a level you no longer have.");
+                AbortUpload(t, "the sender no longer has the level");
                 return;
             }
             string uploadKey = $"{t.Hash}:{t.Variant}";
@@ -728,7 +735,13 @@ namespace FunkyMakerPlayer.Multiplayer.Rooms
                 }
                 catch (Exception ex)
                 {
-                    Net.Post(() => Error?.Invoke($"Sending the level failed: {ex.Message}"));
+                    Net.Post(() =>
+                    {
+                        Error?.Invoke($"Sending the level failed: {ex.Message}");
+                        // Tell the server now (it tries another holder or drops the pick) instead of
+                        // leaving the room waiting for its stall timeout.
+                        AbortUpload(t, ex.Message);
+                    });
                 }
                 finally
                 {
@@ -742,6 +755,12 @@ namespace FunkyMakerPlayer.Multiplayer.Rooms
                     if (packed != null) { try { File.Delete(packed); } catch { } }
                 }
             });
+        }
+
+        /// <summary>Your game couldn't send the file the server asked for: the transfer ends right away.</summary>
+        private void AbortUpload(TransferUploadPacket t, string reason)
+        {
+            if (Net.IsConnected) Net.Send("AbortUpload", t.TransferId, t.Token, reason);
         }
 
         private void OnTransferDownload(TransferDownloadPacket t)
@@ -758,11 +777,17 @@ namespace FunkyMakerPlayer.Multiplayer.Rooms
             {
                 LevelState = Protocol.LevelDownloading;
                 LevelProgress = 0f;
+                _lastReportedProgress = -1f;
             }
             string hash = t.Hash;
             var progress = new Progress<long>(bytes => Net.Post(() =>
             {
-                if (_songHash == hash && t.Size > 0) LevelProgress = (float)bytes / t.Size;
+                if (_songHash != hash || t.Size <= 0 || cts.IsCancellationRequested) return;
+                LevelProgress = Math.Clamp((float)bytes / t.Size, 0f, 1f);
+                // The Worker streams the file from R2 without counting bytes: these reports (every 5 %)
+                // are what keeps the download alive on the server (else it times out after the stall
+                // timeout on slow connections) and what the others see as your progress.
+                ReportProgressThrottled();
             }));
             _ = Task.Run(async () =>
             {
@@ -793,12 +818,20 @@ namespace FunkyMakerPlayer.Multiplayer.Rooms
                         {
                             if (cts.IsCancellationRequested) return;
                             Net.Send("CompleteDownload", t.TransferId, true, null);
-                            if (_songHash == t.Hash && MultiplayerSettings.Instance.ChartOnlyMode)
+                            if (_songHash != t.Hash) return;
+                            if (MultiplayerSettings.Instance.ChartOnlyMode)
                             {
                                 LevelPath = finalChartPath;
                                 LevelState = Protocol.LevelReady;
                                 LevelProgress = 1f;
                                 ReportLevel(Protocol.LevelReady, 1f);
+                            }
+                            else if (LevelState == Protocol.LevelDownloading)
+                            {
+                                // Chart Only was switched off meanwhile: this package isn't enough, ask for the full level.
+                                LevelState = Protocol.LevelMissing;
+                                LevelProgress = 0f;
+                                ReportLevel(Protocol.LevelMissing, 0f);
                             }
                         });
                         return;

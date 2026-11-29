@@ -114,7 +114,7 @@ public class SettingsManager
         IsFocused = false;
         _captureAction = null;
         _search = "";
-        ReleaseTextEntry();
+        UnfocusSearch();
     }
 
     public void Unfocus()
@@ -128,11 +128,17 @@ public class SettingsManager
     }
 
     /// <summary>
-    /// ESC inside the settings: releases a focused value first, then clears the search.
-    /// Returns true when it used the key (otherwise ESC closes the settings).
+    /// ESC inside the settings: leaves the search box first (keeping the results), then releases a
+    /// focused value, then clears the search. Returns true when it used the key (otherwise ESC
+    /// closes the settings).
     /// </summary>
     public bool HandleEscape()
     {
+        if (IsSearchFocused)
+        {
+            UnfocusSearch();
+            return true;
+        }
         if (IsFocused)
         {
             IsFocused = false;
@@ -157,6 +163,7 @@ public class SettingsManager
     {
         if (tabIndex < 0 || tabIndex >= TabNames.Length) return;
         if (IsSearching) _search = "";   // picking a tab leaves the search results
+        UnfocusSearch();
         IsFocused = false;
         CurrentTab = tabIndex;
         Selection = 0;
@@ -176,6 +183,33 @@ public class SettingsManager
 
     /// <summary>True while the list shows search results instead of a tab.</summary>
     public bool IsSearching => _search.Length > 0;
+
+    private bool _searchFocused;
+
+    /// <summary>
+    /// True while the search box has the keyboard (desktop: clicked on it). Only then do typed
+    /// characters go into it; clicking anywhere else, Enter, ESC, changing tab or closing the
+    /// settings leaves it (the typed search and its results stay).
+    /// </summary>
+    public bool IsSearchFocused => _searchFocused;
+
+    private void FocusSearch()
+    {
+        if (_searchFocused) return;
+        _searchFocused = true;
+        IsFocused = false;
+        _caretTime = 0f;
+        _searchBackHold = _searchBackRepeat = 0f;
+        UI.TextEntry.Clear();          // nothing typed before the click (gameplay keys) gets in
+        UI.TextEntry.Capturing = true;
+        _ownsTextEntry = true;
+    }
+
+    private void UnfocusSearch()
+    {
+        _searchFocused = false;
+        ReleaseTextEntry();
+    }
 
     private void SetSearch(string text)
     {
@@ -198,9 +232,10 @@ public class SettingsManager
 
     /// <summary>
     /// Typing into the search box (call every frame while the settings are open, before the
-    /// navigation keys). Desktop: letters and digits typed anywhere go to the search; Space only
-    /// once something is typed (before that it still selects). Backspace deletes, Ctrl+Backspace
-    /// clears, ESC (see <see cref="HandleEscape"/>) clears.
+    /// navigation keys). Desktop: only while the box is focused (<see cref="IsSearchFocused"/>,
+    /// click it): letters, digits and spaces go to the search, Backspace deletes, Ctrl+Backspace
+    /// clears, Enter / ESC leave the box. Unfocused, keys never reach it (gameplay keys pressed
+    /// while the settings are open over a live online match used to end up in it).
     /// </summary>
     /// <param name="discardTyping">
     /// True while a key that was just captured for a binding is still held (Game1's key-capture
@@ -216,13 +251,24 @@ public class SettingsManager
         }
 
 #if !ANDROID
+        if (!_searchFocused)
+        {
+            ReleaseTextEntry();
+            return;
+        }
         if (_captureAction != null || discardTyping)
         {
-            if (_ownsTextEntry) UI.TextEntry.Clear();  // rebinding a key: nothing goes to the search
+            UI.TextEntry.Clear();  // rebinding a key: nothing goes to the search
+            return;
+        }
+        if (kb.IsKeyDown(Keys.Enter) && !prev.IsKeyDown(Keys.Enter))
+        {
+            UnfocusSearch();       // done typing: the results stay, the arrows pick a row
             return;
         }
         if (!UI.TextEntry.Capturing)
         {
+            // Something else (another text field) took the text entry meanwhile: take it back.
             UI.TextEntry.Clear();
             UI.TextEntry.Capturing = true;
             _ownsTextEntry = true;
@@ -231,7 +277,7 @@ public class SettingsManager
         string text = _search;
         foreach (char c in UI.TextEntry.Drain())
         {
-            if (char.IsLetterOrDigit(c) || (c == ' ' && text.Length > 0 && !text.EndsWith(' ')) || c is '!' or '&' or '/' or '.')
+            if (char.IsLetterOrDigit(c) || (c == ' ' && text.Length > 0 && !text.EndsWith(' ')) || c is '!' or '&' or '/' or '.' or '-')
                 text += c;
         }
 
@@ -1402,6 +1448,9 @@ public class SettingsManager
 
         if (!clicked) return null;
 
+        bool onSearchBox = _searchBoxRect != Rectangle.Empty && _searchBoxRect.Contains(pos);
+        if (!onSearchBox) UnfocusSearch();   // a click anywhere else leaves the search box
+
         if (_backBtnHovered)
         {
             IsFocused = false;
@@ -1413,11 +1462,18 @@ public class SettingsManager
         {
             SetSearch("");
             UI.UiSfx.Play(UI.UiSound.Back);
+#if !ANDROID
+            FocusSearch();             // ready to type a new search
+#endif
             return null;
         }
-        if (_searchBoxRect != Rectangle.Empty && _searchBoxRect.Contains(pos))
+        if (onSearchBox)
         {
-            OpenTouchSearchPrompt();   // desktop: typing already goes to the box
+#if ANDROID
+            OpenTouchSearchPrompt();   // the system text dialog
+#else
+            FocusSearch();
+#endif
             return null;
         }
 
@@ -1638,11 +1694,13 @@ public class SettingsManager
             ? "Tap a tab or option   |   Tap  <  >  to change values (hold to repeat)   |   Drag to scroll   |   Back: return"
             : _captureAction != null
             ? "Press the new key   |   BACKSPACE: No key   |   ESC: Cancel"
+            : _searchFocused
+            ? "Type to search   |   BACKSPACE: Delete   |   ENTER / ESC / click outside: Done"
             : IsFocused
             ? "LEFT/RIGHT: Change value   |   ENTER / UP / DOWN / ESC: Done"
             : IsSearching
-            ? "UP/DOWN: Navigate   |   ENTER: Select   |   BACKSPACE: Edit search   |   ESC: Clear search"
-            : "UP/DOWN: Navigate   |   LEFT/RIGHT: Tab   |   ENTER: Select   |   Type to search   |   ESC: Back";
+            ? "UP/DOWN: Navigate   |   ENTER: Select   |   Click the box: Edit search   |   ESC: Clear search"
+            : "UP/DOWN: Navigate   |   LEFT/RIGHT: Tab   |   ENTER: Select   |   Click the box to search   |   ESC: Back";
 
         for (int y = 0; y < hintBarH; y++)
         {
@@ -1679,8 +1737,9 @@ public class SettingsManager
 
         bool hovered = box.Contains(_lastMousePos);
         bool active = IsSearching;
-        DrawRect(sb, pixel, box.X, box.Y, box.Width, box.Height, new Color(18, 16, 28) * 0.95f);
-        Color border = active ? Accent : (hovered ? Accent * 0.6f : Color.White * 0.18f);
+        bool focused = _searchFocused;
+        DrawRect(sb, pixel, box.X, box.Y, box.Width, box.Height, (focused ? new Color(30, 26, 46) : new Color(18, 16, 28)) * 0.95f);
+        Color border = focused ? FocusAccent : active ? Accent : (hovered ? Accent * 0.6f : Color.White * 0.18f);
         DrawRect(sb, pixel, box.X, box.Bottom - 2, box.Width, 2, border);
         DrawRect(sb, pixel, box.X, box.Y, box.Width, 1, border * 0.5f);
         DrawRect(sb, pixel, box.X, box.Y, 1, box.Height, border * 0.5f);
@@ -1706,9 +1765,9 @@ public class SettingsManager
         float maxW = textRight - (box.X + pad);
         string shown;
         Color color;
-        if (active)
+        if (active || focused)
         {
-            bool caret = !UI.PointerInput.IsTouch && (_caretTime % 1f) < 0.55f;
+            bool caret = focused && (_caretTime % 1f) < 0.55f;
             shown = _search + (caret ? "|" : "");
             // Long searches show their end
             while (shown.Length > 1 && Measure(font, fr, shown, size).X > maxW) shown = shown[1..];
@@ -1716,7 +1775,7 @@ public class SettingsManager
         }
         else
         {
-            shown = UI.PointerInput.IsTouch ? "Tap to search" : "Type to search settings...";
+            shown = UI.PointerInput.IsTouch ? "Tap to search" : "Click to search settings...";
             color = Color.White * 0.38f;
             size = FitSize(font, fr, shown, size, 9, maxW);
         }

@@ -73,10 +73,10 @@ public static class FnmmConverter
     /// </summary>
     public static void ConvertDirectoryIfNeeded(string levelDir)
     {
-        string dataPath = Path.Combine(levelDir, "data.json");
+        string dataPath = CaseInsensitivePaths.Find(levelDir, "data.json");
         if (!File.Exists(dataPath)) return;
 
-        string evtPath = Path.Combine(levelDir, "evt.json");
+        string evtPath = CaseInsensitivePaths.Find(levelDir, "evt.json");
         string dataJson = File.ReadAllText(dataPath);
         bool isOld = File.Exists(evtPath) ||
                      (dataJson.Contains("\"notes\"") && !dataJson.Contains("\"strumlines\""));
@@ -92,14 +92,14 @@ public static class FnmmConverter
             File.Delete(evtPath);
         File.WriteAllText(Path.Combine(levelDir, "events.json"), ConvertEvents(evtJson, dataJson));
 
-        string scenePath = Path.Combine(levelDir, "scene.json");
+        string scenePath = CaseInsensitivePaths.Find(levelDir, "scene.json");
         if (File.Exists(scenePath))
             File.WriteAllText(scenePath, ConvertScene(File.ReadAllText(scenePath)));
 
-        string spritesDir = Path.Combine(levelDir, "sprites");
+        string spritesDir = CaseInsensitivePaths.FindDir(levelDir, "sprites");
         if (Directory.Exists(spritesDir))
         {
-            foreach (var sprJsonPath in Directory.EnumerateFiles(spritesDir, "sprite.json", SearchOption.AllDirectories))
+            foreach (var sprJsonPath in CaseInsensitivePaths.FilesNamed(spritesDir, "sprite.json"))
                 File.WriteAllText(sprJsonPath, FixSpriteJson(File.ReadAllText(sprJsonPath)));
         }
     }
