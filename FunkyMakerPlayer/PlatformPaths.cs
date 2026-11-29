@@ -739,6 +739,225 @@ public static class PlatformPaths
         
         return tcs.Task;
     }
+
+    private static readonly HashSet<string> SkinImportExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".png", ".xml", ".json", ".ogg", ".wav", ".mp3", ".zip", ".rar"
+    };
+
+    /// <summary>
+    /// Opens Android's single-file picker and copies the chosen file into a unique temp path
+    /// (does NOT place it in mods/levels/). Used by in-menu skin slot pickers.
+    /// </summary>
+    public static System.Threading.Tasks.Task<(string? FilePath, string DisplayName)> OpenSingleFileToStagingAsync(string stagingRoot)
+    {
+        var tcs = new System.Threading.Tasks.TaskCompletionSource<(string? FilePath, string DisplayName)>();
+        try
+        {
+            var activity = Microsoft.Xna.Framework.Game.Activity as Platforms.Android.MainActivity;
+            if (activity == null)
+            {
+                tcs.SetResult((null, ""));
+                return tcs.Task;
+            }
+
+            activity.PickFile((uri, fileName, stream) =>
+            {
+                if (uri == null || stream == null)
+                {
+                    tcs.TrySetResult((null, ""));
+                    return;
+                }
+
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    try
+                    {
+                        using (stream)
+                        {
+                            Directory.CreateDirectory(stagingRoot);
+                            string safeName = SanitizeSafName(fileName, "picked_file");
+                            string dest = Path.Combine(stagingRoot, Guid.NewGuid().ToString("N")[..8] + "_" + safeName);
+                            using (var dst = File.Create(dest))
+                                stream.CopyTo(dst);
+                            tcs.TrySetResult((dest, safeName));
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[PlatformPaths] Single-file staging failed: {ex.Message}");
+                        tcs.TrySetResult((null, ""));
+                    }
+                });
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[PlatformPaths] OpenSingleFileToStagingAsync failed: {ex.Message}");
+            tcs.TrySetResult((null, ""));
+        }
+        return tcs.Task;
+    }
+
+    /// <summary>
+    /// Opens Android's multi-file picker and copies chosen skin files into a temporary staging folder.
+    /// </summary>
+    public static System.Threading.Tasks.Task<(string? StagingDir, List<string> FilePaths)> OpenMultiFilePickerToStagingAsync()
+    {
+        var tcs = new System.Threading.Tasks.TaskCompletionSource<(string? StagingDir, List<string> FilePaths)>();
+        try
+        {
+            var activity = Microsoft.Xna.Framework.Game.Activity as Platforms.Android.MainActivity;
+            if (activity == null)
+            {
+                tcs.SetResult((null, new List<string>()));
+                return tcs.Task;
+            }
+
+            activity.PickMultipleFiles(items =>
+            {
+                if (items == null || items.Count == 0)
+                {
+                    tcs.TrySetResult((null, new List<string>()));
+                    return;
+                }
+
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    string staging = Path.Combine(Path.GetTempPath(), "fmp_skin_" + Guid.NewGuid().ToString("N"));
+                    Directory.CreateDirectory(staging);
+                    var copied = new List<string>();
+                    try
+                    {
+                        var cr = Android.App.Application.Context.ContentResolver;
+                        foreach (var (uri, rawName) in items)
+                        {
+                            string safeName = SanitizeSafName(rawName, "skin_file");
+                            string dest = Path.Combine(staging, safeName);
+                            using var src = cr?.OpenInputStream(uri);
+                            if (src == null) continue;
+                            using (var dst = File.Create(dest))
+                                src.CopyTo(dst);
+                            copied.Add(dest);
+                        }
+                        tcs.TrySetResult(copied.Count > 0 ? (staging, copied) : (null, copied));
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[PlatformPaths] Multi-file staging failed: {ex.Message}");
+                        try { Directory.Delete(staging, true); } catch { }
+                        tcs.TrySetResult((null, new List<string>()));
+                    }
+                });
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[PlatformPaths] OpenMultiFilePickerToStagingAsync failed: {ex.Message}");
+            tcs.TrySetResult((null, new List<string>()));
+        }
+        return tcs.Task;
+    }
+
+    /// <summary>
+    /// Opens Android's folder picker and copies skin assets from the chosen directory tree into a temporary staging folder.
+    /// </summary>
+    public static System.Threading.Tasks.Task<(string? StagingDir, string FolderName)> OpenDirectoryPickerToStagingAsync()
+    {
+        var tcs = new System.Threading.Tasks.TaskCompletionSource<(string? StagingDir, string FolderName)>();
+        try
+        {
+            var activity = Microsoft.Xna.Framework.Game.Activity as Platforms.Android.MainActivity;
+            if (activity == null)
+            {
+                tcs.SetResult((null, ""));
+                return tcs.Task;
+            }
+
+            activity.PickDirectory(folderUri =>
+            {
+                if (folderUri == null)
+                {
+                    tcs.TrySetResult((null, ""));
+                    return;
+                }
+
+                System.Threading.Tasks.Task.Run(() =>
+                {
+                    string staging = Path.Combine(Path.GetTempPath(), "fmp_skindir_" + Guid.NewGuid().ToString("N"));
+                    try
+                    {
+                        var context = Android.App.Application.Context;
+                        var root = AndroidX.DocumentFile.Provider.DocumentFile.FromTreeUri(context, folderUri);
+                        if (root == null || !root.Exists())
+                        {
+                            tcs.TrySetResult((null, ""));
+                            return;
+                        }
+
+                        Directory.CreateDirectory(staging);
+                        string folderName = SanitizeSafName(root.Name, "Imported Skin");
+                        int fileCount = 0;
+                        CopySkinDocumentTree(context, root, staging, depth: 0, ref fileCount);
+                        if (fileCount == 0)
+                        {
+                            try { Directory.Delete(staging, true); } catch { }
+                            tcs.TrySetResult((null, ""));
+                            return;
+                        }
+                        tcs.TrySetResult((staging, folderName));
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[PlatformPaths] Directory staging failed: {ex.Message}");
+                        try { Directory.Delete(staging, true); } catch { }
+                        tcs.TrySetResult((null, ""));
+                    }
+                });
+            });
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[PlatformPaths] OpenDirectoryPickerToStagingAsync failed: {ex.Message}");
+            tcs.TrySetResult((null, ""));
+        }
+        return tcs.Task;
+    }
+
+    private static void CopySkinDocumentTree(Android.Content.Context context, AndroidX.DocumentFile.Provider.DocumentFile dir, string destDir, int depth, ref int fileCount)
+    {
+        const int MaxDepth = 4;
+        const int MaxFiles = 256;
+        const long MaxSingleFileBytes = 64L * 1024 * 1024;
+        if (depth > MaxDepth || fileCount >= MaxFiles) return;
+
+        var items = dir.ListFiles();
+        if (items == null) return;
+        foreach (var item in items)
+        {
+            if (fileCount >= MaxFiles) break;
+            if (item.IsDirectory)
+            {
+                string subName = SanitizeSafName(item.Name, "sub");
+                string subDest = Path.Combine(destDir, subName);
+                Directory.CreateDirectory(subDest);
+                CopySkinDocumentTree(context, item, subDest, depth + 1, ref fileCount);
+            }
+            else if (item.IsFile)
+            {
+                string fileName = SanitizeSafName(item.Name, "file");
+                string ext = Path.GetExtension(fileName);
+                if (!SkinImportExtensions.Contains(ext)) continue;
+                long len = item.Length();
+                if (len > MaxSingleFileBytes) continue;
+                using var src = context.ContentResolver?.OpenInputStream(item.Uri);
+                if (src == null) continue;
+                using var dst = File.Create(Path.Combine(destDir, fileName));
+                src.CopyTo(dst);
+                fileCount++;
+            }
+        }
+    }
     
     /// <summary>
     /// Get the crash logs directory path (app-private external storage — Scoped Storage safe on Android 10-16)
@@ -876,6 +1095,112 @@ public static class PlatformPaths
         return results;
     }
 
+    [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
+    private class FileOpenDialogCom { }
+
+    [ComImport, Guid("d57c7288-d4ad-4768-be02-9d969532d96e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IFileOpenDialogCom
+    {
+        [PreserveSig] int Show(IntPtr parent);
+        void SetFileTypes(uint cFileTypes, IntPtr rgFilterSpec);
+        void SetFileTypeIndex(uint iFileType);
+        void GetFileTypeIndex(out uint piFileType);
+        void Advise(IntPtr pfde, out uint pdwCookie);
+        void Unadvise(uint dwCookie);
+        void SetOptions(uint fos);
+        void GetOptions(out uint pfos);
+        void SetDefaultFolder(IShellItemCom psi);
+        void SetFolder(IShellItemCom psi);
+        void GetFolder(out IShellItemCom ppsi);
+        void GetCurrentSelection(out IShellItemCom ppsi);
+        void SetFileName([MarshalAs(UnmanagedType.LPWStr)] string pszName);
+        void GetFileName([MarshalAs(UnmanagedType.LPWStr)] out string pszName);
+        void SetTitle([MarshalAs(UnmanagedType.LPWStr)] string pszTitle);
+        void SetOkButtonLabel([MarshalAs(UnmanagedType.LPWStr)] string pszText);
+        void SetFileNameLabel([MarshalAs(UnmanagedType.LPWStr)] string pszLabel);
+        void GetResult(out IShellItemCom ppsi);
+        void AddPlace(IShellItemCom psi, int fdap);
+        void SetDefaultExtension([MarshalAs(UnmanagedType.LPWStr)] string pszDefaultExtension);
+        void Close(int hr);
+        void SetClientGuid(ref Guid guid);
+        void ClearClientData();
+        void SetFilter(IntPtr pFilter);
+        void GetResults(out IntPtr ppenum);
+        void GetSelectedItems(out IntPtr ppsai);
+    }
+
+    [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IShellItemCom
+    {
+        void BindToHandler(IntPtr pbc, ref Guid bhid, ref Guid riid, out IntPtr ppv);
+        void GetParent(out IShellItemCom ppsi);
+        void GetDisplayName(uint sigdnName, [MarshalAs(UnmanagedType.LPWStr)] out string ppszName);
+        void GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
+        void Compare(IShellItemCom psi, uint hint, out int piOrder);
+    }
+
+    /// <summary>
+    /// Opens a native desktop folder picker dialog (Windows IFileOpenDialog FOS_PICKFOLDERS, Linux zenity/kdialog).
+    /// Returns the chosen directory path, or null if cancelled.
+    /// </summary>
+    public static string? PickDesktopFolder(string title)
+    {
+        if (!OperatingSystem.IsWindows())
+            return PickLinuxFolder(title);
+
+        const uint FOS_PICKFOLDERS = 0x00000020;
+        const uint FOS_FORCEFILESYSTEM = 0x00000040;
+        const uint FOS_PATHMUSTEXIST = 0x00000800;
+        const uint SIGDN_FILESYSPATH = 0x80058000;
+
+        IFileOpenDialogCom? dialog = null;
+        try
+        {
+            dialog = (IFileOpenDialogCom)new FileOpenDialogCom();
+            dialog.GetOptions(out uint options);
+            dialog.SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST);
+            if (!string.IsNullOrWhiteSpace(title))
+                dialog.SetTitle(title);
+
+            int hr = dialog.Show(IntPtr.Zero);
+            if (hr != 0) return null; // cancelled (0x800704C7) or error
+            dialog.GetResult(out var item);
+            try
+            {
+                item.GetDisplayName(SIGDN_FILESYSPATH, out string path);
+                return Directory.Exists(path) ? path : null;
+            }
+            finally
+            {
+                Marshal.ReleaseComObject(item);
+            }
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[PlatformPaths] Error opening desktop folder dialog: {ex.Message}");
+            return null;
+        }
+        finally
+        {
+            if (dialog != null) Marshal.ReleaseComObject(dialog);
+        }
+    }
+
+    private static string? PickLinuxFolder(string title)
+    {
+        var zenity = RunDialogTool("zenity", new List<string> { "--file-selection", "--directory", $"--title={title}" }, allowDirectories: true);
+        if (zenity != null) return zenity.Count > 0 ? zenity[0] : null;
+
+        var kdialog = RunDialogTool("kdialog", new List<string>
+        {
+            "--title", title, "--getexistingdirectory",
+            Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)
+        }, allowDirectories: true);
+        if (kdialog != null) return kdialog.Count > 0 ? kdialog[0] : null;
+
+        return null;
+    }
+
     /// <summary>
     /// Linux/other Unix fallback for <see cref="PickDesktopFiles"/>: tries zenity, then kdialog.
     /// Converts the Win32 null-delimited filter ("Desc\0*.a;*.b\0...") into each tool's syntax.
@@ -931,7 +1256,7 @@ public static class PlatformPaths
     /// Runs a dialog tool and returns the selected paths (one per line), an empty list on cancel,
     /// or null when the tool is not installed / cannot be started / failed abnormally.
     /// </summary>
-    private static List<string>? RunDialogTool(string tool, List<string> args)
+    private static List<string>? RunDialogTool(string tool, List<string> args, bool allowDirectories = false)
     {
         try
         {
@@ -959,7 +1284,7 @@ public static class PlatformPaths
             foreach (var rawLine in output.Split('\n', StringSplitOptions.RemoveEmptyEntries))
             {
                 string line = rawLine.TrimEnd('\r');
-                if (File.Exists(line)) results.Add(line);
+                if (File.Exists(line) || (allowDirectories && Directory.Exists(line))) results.Add(line);
             }
             return results;
         }

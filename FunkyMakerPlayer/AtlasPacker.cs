@@ -23,20 +23,40 @@ namespace FunkyMakerPlayer;
 /// </summary>
 public static class AtlasPacker
 {
-    private const int MaxSingleAtlasDim = 4096;
     private const float MinAdaptiveScale64 = 0.25f;
-    private const float MinAdaptiveScaleAndroid64 = 0.20f;
     private const float MinAdaptiveScale32 = 0.15f;
 
     internal static float GetMinAdaptiveScale()
     {
 #if ANDROID
         return Platforms.Android.AndroidMemoryBudget.GetMinAdaptiveScale();
+#elif BLAZORGL
+        return MinAdaptiveScale32;
 #else
-        if (!Environment.Is64BitProcess)
-            return MinAdaptiveScale32;
-        return MinAdaptiveScale64;
+        return DesktopMemoryBudget.GetMinAdaptiveScale();
 #endif
+    }
+
+    internal static int GetMaxAtlasPageDim(int gpuMaxAtlasSize, long vramBudget = 0)
+    {
+#if ANDROID
+        int platformCap = Platforms.Android.AndroidMemoryBudget.GetMaxAtlasPageDim();
+#elif BLAZORGL
+        int platformCap = 4096;
+#else
+        int platformCap = DesktopMemoryBudget.GetMaxAtlasPageDim();
+#endif
+        if (vramBudget > 0 && vramBudget < long.MaxValue)
+        {
+            if (vramBudget <= 16L * 1024 * 1024)
+                platformCap = Math.Min(platformCap, 2048);
+            else if (vramBudget <= 96L * 1024 * 1024)
+                platformCap = Math.Min(platformCap, 4096);
+            else if (vramBudget <= 384L * 1024 * 1024)
+                platformCap = Math.Min(platformCap, 8192);
+        }
+
+        return Math.Clamp(platformCap, 1, Math.Max(1, gpuMaxAtlasSize));
     }
 
     /// <summary>
@@ -91,15 +111,10 @@ public static class AtlasPacker
     {
 #if ANDROID
         return Platforms.Android.AndroidMemoryBudget.GetStripVramBudgetBytes();
+#elif BLAZORGL
+        return 64L * 1024 * 1024;
 #else
-        if (!Environment.Is64BitProcess)
-            return 10L * 1024 * 1024;
-        long totalAvail = GC.GetGCMemoryInfo().TotalAvailableMemoryBytes;
-        if (totalAvail > 0 && totalAvail <= 4L * 1024 * 1024 * 1024)
-            return 128L * 1024 * 1024;
-        // PC 64-bit (>4 GB RAM): never downscale sprites by per-strip VRAM budget; rely on
-        // lossless transparent-margin trimming + exact deduplication + GPU max texture fit.
-        return long.MaxValue;
+        return DesktopMemoryBudget.GetStripVramBudgetBytes();
 #endif
     }
 
@@ -107,10 +122,10 @@ public static class AtlasPacker
     {
 #if ANDROID
         return Platforms.Android.AndroidMemoryBudget.GetLevelVramBudgetBytes();
+#elif BLAZORGL
+        return 256L * 1024 * 1024;
 #else
-        if (!Environment.Is64BitProcess)
-            return 112L * 1024 * 1024;
-        return long.MaxValue;
+        return DesktopMemoryBudget.GetLevelVramBudgetBytes();
 #endif
     }
 
@@ -620,8 +635,9 @@ public static class AtlasPacker
         // Add a 1px transparent gutter between frames whenever a page holds >1 unique tile so bilinear
         // filtering never bleeds across neighboring trimmed sprites.
         int pad = uniqueTiles.Count > 1 ? 1 : 0;
-        int capDimW = Math.Clamp(Math.Max(Math.Min(gpuMaxAtlasSize, MaxSingleAtlasDim), dstFrameW), 1, gpuMaxAtlasSize);
-        int capDimH = Math.Clamp(Math.Max(Math.Min(gpuMaxAtlasSize, MaxSingleAtlasDim), dstFrameH), 1, gpuMaxAtlasSize);
+        int maxPageDim = GetMaxAtlasPageDim(gpuMaxAtlasSize, vramBudget);
+        int capDimW = Math.Clamp(Math.Max(maxPageDim, dstFrameW), 1, gpuMaxAtlasSize);
+        int capDimH = Math.Clamp(Math.Max(maxPageDim, dstFrameH), 1, gpuMaxAtlasSize);
 
         var sortedIndices = new int[uniqueTiles.Count];
         for (int i = 0; i < uniqueTiles.Count; i++) sortedIndices[i] = i;

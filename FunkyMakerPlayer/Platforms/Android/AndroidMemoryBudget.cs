@@ -33,6 +33,7 @@ public static class AndroidMemoryBudget
         public long GcCompactThresholdBytes { get; init; }
         public long AudioHalfRateThresholdBytes { get; init; }
         public long AudioMonoThresholdBytes { get; init; }
+        public int MaxAtlasPageDim { get; init; }
     }
 
     /// <summary>
@@ -186,6 +187,12 @@ public static class AndroidMemoryBudget
         if (stripBudget > levelBudget / 4)
             stripBudget = Math.Max(8L * MB, levelBudget / 4);
 
+        // Keep Android atlas pages compact for mobile tile-based GPUs & memory pressure:
+        // 2048px on 32-bit / low-RAM (<=2.2 GB) or critically low free RAM, 4096px on 64-bit 3 GB+.
+        int maxPageDim = (!is64Bit || isLowRam || totalMb <= 2200 || (isLowMemNow && availBytes > 0 && availBytes < 512L * MB))
+            ? 2048
+            : 4096;
+
         return new Snapshot
         {
             TotalRamBytes = totalBytes,
@@ -199,6 +206,7 @@ public static class AndroidMemoryBudget
             GcCompactThresholdBytes = gcThreshold,
             AudioHalfRateThresholdBytes = audioHalf,
             AudioMonoThresholdBytes = audioMono,
+            MaxAtlasPageDim = maxPageDim,
         };
     }
 
@@ -206,6 +214,7 @@ public static class AndroidMemoryBudget
     public static long GetStripVramBudgetBytes() => Query().StripVramBudgetBytes;
     public static float GetMinAdaptiveScale() => Query().MinAdaptiveScale;
     public static long GetGcCompactThresholdBytes() => Query().GcCompactThresholdBytes;
+    public static int GetMaxAtlasPageDim() => Query().MaxAtlasPageDim;
 
     public static void LogSnapshot(in Snapshot s)
     {
@@ -214,7 +223,8 @@ public static class AndroidMemoryBudget
             $"totalRAM={s.TotalRamBytes / MB}MB, availRAM={s.AvailRamBytes / MB}MB, " +
             $"lowRam={s.IsLowRamDevice}, lowMemNow={s.IsLowMemoryNow} -> " +
             $"levelBudget={s.LevelVramBudgetBytes / MB}MB, stripBudget={s.StripVramBudgetBytes / MB}MB, " +
-            $"minScale={s.MinAdaptiveScale:0.##}, audioHalf={s.AudioHalfRateThresholdBytes / MB}MB, audioMono={s.AudioMonoThresholdBytes / MB}MB");
+            $"maxPage={s.MaxAtlasPageDim}px, minScale={s.MinAdaptiveScale:0.##}, " +
+            $"audioHalf={s.AudioHalfRateThresholdBytes / MB}MB, audioMono={s.AudioMonoThresholdBytes / MB}MB");
     }
 }
 #endif

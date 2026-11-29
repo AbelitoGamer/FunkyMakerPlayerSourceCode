@@ -160,6 +160,13 @@ public static class FnmmSceneRenderer
         long stripVramBudget = memSnapshot.StripVramBudgetBytes;
         float minAdaptiveScale = memSnapshot.MinAdaptiveScale;
         long gcCompactThreshold = memSnapshot.GcCompactThresholdBytes;
+#elif !BLAZORGL
+        var memSnapshot = DesktopMemoryBudget.Query(allowGlProbe: true);
+        DesktopMemoryBudget.LogSnapshot(in memSnapshot);
+        long levelVramBudget = memSnapshot.LevelVramBudgetBytes;
+        long stripVramBudget = memSnapshot.StripVramBudgetBytes;
+        float minAdaptiveScale = memSnapshot.MinAdaptiveScale;
+        long gcCompactThreshold = (!Environment.Is64BitProcess ? 16L : 64L) * 1024 * 1024;
 #else
         long levelVramBudget = AtlasPacker.GetDefaultLevelVramBudgetBytes();
         long stripVramBudget = AtlasPacker.GetDefaultStripVramBudgetBytes();
@@ -209,13 +216,22 @@ public static class FnmmSceneRenderer
                 $"levelBudget={levelVramBudget / (1024f * 1024f):0.#}MB, stripBudget={stripVramBudget / (1024f * 1024f):0.#}MB");
         }
 
+#if ANDROID
+        bool packLosslessUnderBudget = hasLevelBudget;
+#else
+        // On PC 64-bit, avoid repacking small/medium strips when plenty of VRAM is free;
+        // engage lossless trim+dedup atlas packing when level footprint nears the VRAM budget.
+        bool packLosslessUnderBudget = hasLevelBudget &&
+            (!Environment.Is64BitProcess || (usedVramBytes + totalLevelRawBytes) > (long)(levelVramBudget * 0.65));
+#endif
+
 #if !BLAZORGL
         if (Environment.ProcessorCount > 1 && level.Sprites.Count > 1)
         {
             return LoadLevelTexturesParallel(
                 gd, level, maxTexSize, persistentCache, onProgress, onRenderTick, releaseSourceBytes,
                 spriteUsage, levelVramBudget, stripVramBudget, minAdaptiveScale, gcCompactThreshold,
-                hasLevelBudget, totalLevelRawBytes, remainingCappedRawBytes, usedVramBytes);
+                hasLevelBudget, packLosslessUnderBudget, totalLevelRawBytes, remainingCappedRawBytes, usedVramBytes);
         }
 #endif
 
@@ -362,7 +378,7 @@ public static class FnmmSceneRenderer
 
                 var animData = fi < def.Data.Count ? def.Data[fi] : null;
                 bool canPackSingleFrame = actualFrameCount == 1 && animData != null && !(def.Type == 2.0f && def.Data.Count > 1);
-                bool wantsLosslessAtlas = hasLevelBudget &&
+                bool wantsLosslessAtlas = packLosslessUnderBudget &&
                                           ((actualFrameCount > 1 && estRawBytes > 512L * 1024) ||
                                            (canPackSingleFrame && estRawBytes > 1024L * 1024));
                 bool levelWantsAtlas = hasLevelBudget && dynamicLevelScale < 0.99f &&
@@ -694,6 +710,7 @@ public static class FnmmSceneRenderer
         float minAdaptiveScale,
         long gcCompactThreshold,
         bool hasLevelBudget,
+        bool packLosslessUnderBudget,
         long totalLevelRawBytes,
         long initialRemainingCappedRawBytes,
         long initialUsedVramBytes)
@@ -949,7 +966,7 @@ public static class FnmmSceneRenderer
 
                         var animData = job.FrameIndex < job.Sprite.Def.Data.Count ? job.Sprite.Def.Data[job.FrameIndex] : null;
                         bool canPackSingleFrame = actualFrameCount == 1 && animData != null && !(job.Sprite.Def.Type == 2.0f && job.Sprite.Def.Data.Count > 1);
-                        bool wantsLosslessAtlas = hasLevelBudget &&
+                        bool wantsLosslessAtlas = packLosslessUnderBudget &&
                                                   ((actualFrameCount > 1 && estRaw > 512L * 1024) ||
                                                    (canPackSingleFrame && estRaw > 1024L * 1024));
                         bool levelWantsAtlas = hasLevelBudget && dynamicLevelScale < 0.99f &&

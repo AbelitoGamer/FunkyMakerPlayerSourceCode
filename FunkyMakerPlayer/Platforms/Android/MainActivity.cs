@@ -31,11 +31,15 @@ namespace FunkyMakerPlayer.Platforms.Android
     {
         private Game1? _game;
         private Action<global::Android.Net.Uri?, string?, Stream?>? _filePickerCallback;
+        private Action<List<(global::Android.Net.Uri Uri, string FileName)>?>? _multiFilePickerCallback;
         private Action<global::Android.Net.Uri?>? _folderPickerCallback;
+        private Action<global::Android.Net.Uri?>? _genericFolderPickerCallback;
         
         private const int FILE_PICKER_REQUEST_CODE = 1001;
         private const int OPEN_MODS_FOLDER_REQUEST_CODE = 1002;
         private const int FOLDER_PICKER_REQUEST_CODE = 1003;
+        private const int MULTI_FILE_PICKER_REQUEST_CODE = 1004;
+        private const int GENERIC_FOLDER_PICKER_REQUEST_CODE = 1005;
         
         protected override void OnCreate(Bundle? savedInstanceState)
         {
@@ -184,6 +188,85 @@ namespace FunkyMakerPlayer.Platforms.Android
                     try { cb?.Invoke(null, null, null); } catch { }
                 }
             });
+        }
+
+        /// <summary>
+        /// Opens the Android document picker with multi-select enabled and returns the chosen URIs + display names.
+        /// </summary>
+        public void PickMultipleFiles(Action<List<(global::Android.Net.Uri Uri, string FileName)>?> callback)
+        {
+            var prev = _multiFilePickerCallback;
+            _multiFilePickerCallback = callback;
+            if (prev != null)
+                try { prev(null); } catch { }
+
+            RunOnUiThread(() =>
+            {
+                try
+                {
+                    var intent = new Intent(Intent.ActionOpenDocument);
+                    intent.AddCategory(Intent.CategoryOpenable);
+                    intent.SetType("*/*");
+                    intent.PutExtra(Intent.ExtraAllowMultiple, true);
+                    intent.PutExtra(Intent.ExtraLocalOnly, false);
+                    StartActivityForResult(Intent.CreateChooser(intent, "Select note skin files"), MULTI_FILE_PICKER_REQUEST_CODE);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[MainActivity] Failed to launch multi-file picker: {ex.Message}");
+                    var cb = _multiFilePickerCallback;
+                    _multiFilePickerCallback = null;
+                    try { cb?.Invoke(null); } catch { }
+                }
+            });
+        }
+
+        /// <summary>
+        /// Opens the Android folder picker (SAF tree) and returns the selected tree URI without running mods import.
+        /// </summary>
+        public void PickDirectory(Action<global::Android.Net.Uri?> callback)
+        {
+            var prev = _genericFolderPickerCallback;
+            _genericFolderPickerCallback = callback;
+            if (prev != null)
+                try { prev(null); } catch { }
+
+            RunOnUiThread(() =>
+            {
+                try
+                {
+                    var intent = new Intent(Intent.ActionOpenDocumentTree);
+                    intent.AddFlags(ActivityFlags.GrantReadUriPermission);
+                    StartActivityForResult(intent, GENERIC_FOLDER_PICKER_REQUEST_CODE);
+                }
+                catch (Exception ex)
+                {
+                    Console.WriteLine($"[MainActivity] Failed to launch directory picker: {ex.Message}");
+                    var cb = _genericFolderPickerCallback;
+                    _genericFolderPickerCallback = null;
+                    try { cb?.Invoke(null); } catch { }
+                }
+            });
+        }
+
+        private string QueryDisplayName(global::Android.Net.Uri uri, string fallbackPrefix = "imported")
+        {
+            try
+            {
+                using var cursor = ContentResolver?.Query(uri, null, null, null, null);
+                if (cursor != null && cursor.MoveToFirst())
+                {
+                    var nameIndex = cursor.GetColumnIndex(global::Android.Provider.OpenableColumns.DisplayName);
+                    if (nameIndex >= 0)
+                    {
+                        var name = cursor.GetString(nameIndex);
+                        if (!string.IsNullOrWhiteSpace(name))
+                            return name;
+                    }
+                }
+            }
+            catch { }
+            return $"{fallbackPrefix}_{DateTime.Now:yyyyMMdd_HHmmss}";
         }
         
         /// <summary>
@@ -478,22 +561,7 @@ namespace FunkyMakerPlayer.Platforms.Android
                     {
                         var uri = data.Data;
                         stream = ContentResolver?.OpenInputStream(uri);
-                        
-                        // Get filename from URI
-                        string? fileName = null;
-                        using (var cursor = ContentResolver?.Query(uri, null, null, null, null))
-                        {
-                            if (cursor != null && cursor.MoveToFirst())
-                            {
-                                var nameIndex = cursor.GetColumnIndex(global::Android.Provider.OpenableColumns.DisplayName);
-                                if (nameIndex >= 0)
-                                    fileName = cursor.GetString(nameIndex);
-                            }
-                        }
-                        
-                        // Fallback filename if content provider omits DISPLAY_NAME
-                        if (string.IsNullOrEmpty(fileName))
-                            fileName = $"imported_{DateTime.Now:yyyyMMdd_HHmmss}";
+                        string fileName = QueryDisplayName(uri);
                         
                         handedOff = true;
                         cb?.Invoke(uri, fileName, stream);
@@ -511,6 +579,47 @@ namespace FunkyMakerPlayer.Platforms.Android
                     // Cancelled or failed
                     cb?.Invoke(null, null, null);
                 }
+            }
+            else if (requestCode == MULTI_FILE_PICKER_REQUEST_CODE)
+            {
+                var cb = _multiFilePickerCallback;
+                _multiFilePickerCallback = null;
+
+                if (resultCode == Result.Ok && data != null)
+                {
+                    var picked = new List<(global::Android.Net.Uri Uri, string FileName)>();
+                    try
+                    {
+                        if (data.ClipData != null && data.ClipData.ItemCount > 0)
+                        {
+                            for (int i = 0; i < data.ClipData.ItemCount; i++)
+                            {
+                                var uri = data.ClipData.GetItemAt(i)?.Uri;
+                                if (uri != null)
+                                    picked.Add((uri, QueryDisplayName(uri, $"file_{i}")));
+                            }
+                        }
+                        else if (data.Data != null)
+                        {
+                            picked.Add((data.Data, QueryDisplayName(data.Data)));
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Console.WriteLine($"[MainActivity] Error reading multi-file selection: {ex.Message}");
+                    }
+                    cb?.Invoke(picked.Count > 0 ? picked : null);
+                }
+                else
+                {
+                    cb?.Invoke(null);
+                }
+            }
+            else if (requestCode == GENERIC_FOLDER_PICKER_REQUEST_CODE)
+            {
+                var cb = _genericFolderPickerCallback;
+                _genericFolderPickerCallback = null;
+                cb?.Invoke(resultCode == Result.Ok ? data?.Data : null);
             }
             else if (requestCode == FOLDER_PICKER_REQUEST_CODE)
             {
