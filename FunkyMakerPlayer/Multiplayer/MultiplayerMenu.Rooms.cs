@@ -156,6 +156,74 @@ namespace FunkyMakerPlayer.Multiplayer
             return r;
         }
 
+        // ══════════════════════════════════════════════════════════════════
+        // Modal windows (same look as the Discord login window)
+        // ══════════════════════════════════════════════════════════════════
+
+        /// <summary>One button of a <see cref="DrawModal"/> window.</summary>
+        private readonly record struct ModalButton(string Key, string Label, Color Accent, bool Strong = false);
+
+        /// <summary>
+        /// A centred window over a dimmed screen, styled like the Discord login window: accent border,
+        /// upper-case title, wrapped paragraphs, one or two buttons at the bottom ([secondary] [primary]).
+        /// The panel itself is a click target ("&lt;id&gt;-panel"), so clicks on it never reach the screen
+        /// below and "clicked outside" can be told apart from "clicked the window". Returns the panel.
+        /// </summary>
+        private Rectangle DrawModal(SpriteBatch sb, SpriteFont font, Texture2D pixel, int sw, int sh, string id, Color accent,
+            string title, Color titleColor, IReadOnlyList<(string Text, Color Color)> paragraphs, ModalButton? secondary, ModalButton primary)
+        {
+            float uiScale = GetUiScale(sw, sh);
+            int w = Math.Min(Px(560, uiScale), sw - 32);
+            int pad = Px(24, uiScale, 14);
+            int titleF = FontPx(22, uiScale, 15, 30);
+            int textF = FontPx(15, uiScale, 11, 21);
+            int titleH = (int)MeasureText(font, "Ag", titleF).Y;
+            int lineH = (int)MeasureText(font, "Ag", textF).Y + Px(2, uiScale);
+            int bh = Px(42, uiScale, 32);
+
+            var wrapped = new List<(string Line, Color Color)>();
+            for (int i = 0; i < paragraphs.Count; i++)
+            {
+                if (i > 0) wrapped.Add(("", Color.Transparent)); // gap between paragraphs
+                foreach (var line in WrapTextToWidth(font, paragraphs[i].Text, w - pad * 2, textF).Split('\n'))
+                    wrapped.Add((line, paragraphs[i].Color));
+            }
+            int gap = Px(14, uiScale, 8);
+            int h = Math.Min(sh - 32, pad + titleH + gap + wrapped.Count * lineH + gap + bh + pad);
+            int x = (sw - w) / 2, y = (sh - h) / 2;
+
+            sb.Draw(pixel, new Rectangle(0, 0, sw, sh), Color.Black * 0.7f);
+            DrawPanel(sb, pixel, x, y, w, h, BG_MEDIUM, accent, 2, accent);
+            var panel = Hit(id + "-panel", new Rectangle(x, y, w, h));
+
+            int cy = y + pad;
+            DrawCenteredTextInPanel(sb, font, TruncateToWidth(font, title.ToUpperInvariant(), w - pad * 2, titleF), x, cy, w, titleColor, titleF, shadow: true);
+            cy += titleH + gap;
+            int by = y + h - pad - bh;
+            foreach (var (line, color) in wrapped)
+            {
+                if (cy + lineH > by) break; // tiny screens: keep the buttons visible
+                if (line.Length > 0) DrawCenteredTextInPanel(sb, font, line, x, cy, w, color, textF);
+                cy += lineH;
+            }
+
+            if (secondary is { } s)
+            {
+                int bw = (w - pad * 3) / 2;
+                DrawRoomButton(sb, font, pixel, uiScale, s.Key, new Rectangle(x + pad, by, bw, bh), s.Label, s.Accent, strong: s.Strong);
+                DrawRoomButton(sb, font, pixel, uiScale, primary.Key, new Rectangle(x + pad * 2 + bw, by, bw, bh), primary.Label, primary.Accent, strong: primary.Strong);
+            }
+            else
+            {
+                int bw = Math.Min(Px(240, uiScale), w - pad * 2);
+                DrawRoomButton(sb, font, pixel, uiScale, primary.Key, new Rectangle(x + (w - bw) / 2, by, bw, bh), primary.Label, primary.Accent, strong: primary.Strong);
+            }
+            return panel;
+        }
+
+        /// <summary>Close keys for a modal window: ESC (also the Android back button) and Backspace.</summary>
+        private bool ModalBackPressed(KeyboardState kb) => IsKeyPressed(kb, Keys.Escape) || IsKeyPressed(kb, Keys.Back);
+
         /// <summary>A player's round picture (protocol 5; colour disc while it loads); records it for the name tooltip.</summary>
         private void DrawPlayerSquare(SpriteBatch sb, SpriteFont? font, Rectangle r, int hue, string name, string avatar)
         {

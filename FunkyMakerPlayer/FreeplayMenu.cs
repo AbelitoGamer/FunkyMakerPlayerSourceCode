@@ -493,8 +493,8 @@ public partial class FreeplayMenu
             if (Path.GetFileName(dir).Equals("Backups", StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            string metaPath = Path.Combine(dir, "meta.json");
-            string dataPath = Path.Combine(dir, "data.json");
+            string metaPath = CaseInsensitivePaths.Find(dir, "meta.json");
+            string dataPath = CaseInsensitivePaths.Find(dir, "data.json");
             if (File.Exists(metaPath) || File.Exists(dataPath))
                 files.Add(dir);
         }

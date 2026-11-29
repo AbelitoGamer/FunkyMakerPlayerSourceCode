@@ -68,20 +68,23 @@ namespace FunkyMakerPlayer.Multiplayer
                 }
                 return;
             }
+            // The cooldown is only set when a window closes: setting it every frame while one is open
+            // left a single input frame every INPUT_COOLDOWN_TIME, so the window couldn't be closed.
             if (_rejected != null)
             {
                 bool mine = _rejected.PickedBy == Room.YouId && Room.IsMyTurn;
                 if (mine && (clicked == "rejected-pick" || IsKeyPressed(kb, Keys.Enter)))
                 {
                     _rejected = null;
+                    _inputCooldown = INPUT_COOLDOWN_TIME;
                     OpenSongSelect();
                 }
-                else if (clicked == "rejected-ok" || IsKeyPressed(kb, Keys.Escape) || (!mine && IsKeyPressed(kb, Keys.Enter))
+                else if (clicked == "rejected-ok" || ModalBackPressed(kb) || (!mine && IsKeyPressed(kb, Keys.Enter))
                          || (clicked == null && IsLeftClickReleased(mouse)))
                 {
                     _rejected = null;
+                    _inputCooldown = INPUT_COOLDOWN_TIME;
                 }
-                _inputCooldown = INPUT_COOLDOWN_TIME;
                 return;
             }
             if (MustVote(st))
@@ -91,18 +94,21 @@ namespace FunkyMakerPlayer.Multiplayer
                 if (clicked == "chat" || IsKeyPressed(kb, Keys.T)) { BeginChat(); return; }
                 return; // the window waits for a vote (the chat stays usable)
             }
+            if (_kickConfirmId != null && st.Members.All(m => m.Id != _kickConfirmId))
+                _kickConfirmId = null; // they left meanwhile
             if (_kickConfirmId != null)
             {
                 if (clicked == "kick-yes" || IsKeyPressed(kb, Keys.Enter))
                 {
                     Room.Kick(_kickConfirmId);
                     _kickConfirmId = null;
+                    _inputCooldown = INPUT_COOLDOWN_TIME;
                 }
-                else if (clicked == "kick-no" || IsKeyPressed(kb, Keys.Escape))
+                else if (clicked == "kick-no" || ModalBackPressed(kb) || (clicked == null && IsLeftClickReleased(mouse)))
                 {
                     _kickConfirmId = null;
+                    _inputCooldown = INPUT_COOLDOWN_TIME;
                 }
-                _inputCooldown = INPUT_COOLDOWN_TIME;
                 return;
             }
 
@@ -287,50 +293,32 @@ namespace FunkyMakerPlayer.Multiplayer
         private void DrawSongVoteWindow(SpriteBatch sb, SpriteFont font, Texture2D pixel, float uiScale, int sw, int sh, RoomStatePacket st)
         {
             var v = st.SongVote!;
-            sb.Draw(pixel, new Rectangle(0, 0, sw, sh), Color.Black * 0.6f);
-            int w = Math.Min(Px(600, uiScale), sw - 32), h = Px(250, uiScale, 180);
-            int x = (sw - w) / 2, y = (sh - h) / 2;
-            DrawPanel(sb, pixel, x, y, w, h, BG_MEDIUM, ACCENT_WARNING, 2, ACCENT_WARNING);
-            int pad = Px(20, uiScale, 12);
-            int titleF = FontPx(20, uiScale, 14, 28), textF = FontPx(14, uiScale, 11, 20), smallF = FontPx(12, uiScale, 10, 16);
             var (title, _) = SongLines(v.Song);
-            DrawCenteredTextInPanel(sb, font, "Play this long song?", x, y + Px(16, uiScale), w, TEXT_PRIMARY, titleF, shadow: true);
-            DrawCenteredTextInPanel(sb, font, TruncateToWidth(font, title, w - pad * 2, textF), x, y + Px(54, uiScale), w, ACCENT_WARNING, textF);
             string len = v.Song.Duration > 0 ? $"{Clock(v.Song.Duration)} long" : "a long song";
-            DrawCenteredTextInPanel(sb, font, TruncateToWidth(font, $"{Room.NameOf(v.Song.PickedBy)} picked it  |  {len}", w - pad * 2, smallF),
-                x, y + Px(84, uiScale), w, TEXT_SECONDARY, smallF);
-            DrawCenteredTextInPanel(sb, font, $"Yes {v.Yes}  -  No {v.No}   ({v.Voted.Count}/{v.Eligible.Count} voted, {VoteSecondsLeft(v)} s left)",
-                x, y + Px(110, uiScale), w, TEXT_DISABLED, smallF);
-            int bh = Px(40, uiScale, 30), bw = (w - pad * 3) / 2, by = y + h - pad - bh;
-            DrawRoomButton(sb, font, pixel, uiScale, "songvote-no", new Rectangle(x + pad, by, bw, bh), "NO, ANOTHER ONE", ACCENT_ERROR);
-            DrawRoomButton(sb, font, pixel, uiScale, "songvote-yes", new Rectangle(x + pad * 2 + bw, by, bw, bh), "YES, PLAY IT", ACCENT_SUCCESS, strong: true);
+            DrawModal(sb, font, pixel, sw, sh, "songvote", ACCENT_WARNING, "Play this long song?", ACCENT_WARNING,
+                new[]
+                {
+                    (title, TEXT_PRIMARY),
+                    ($"{Room.NameOf(v.Song.PickedBy)} picked it  |  {len}", TEXT_SECONDARY),
+                    ($"Yes {v.Yes}  -  No {v.No}   ({v.Voted.Count}/{v.Eligible.Count} voted, {VoteSecondsLeft(v)} s left)", TEXT_DISABLED),
+                },
+                new ModalButton("songvote-no", "No, another one", ACCENT_ERROR),
+                new ModalButton("songvote-yes", "Yes, play it", ACCENT_SUCCESS, Strong: true));
         }
 
         private void DrawRejectedWindow(SpriteBatch sb, SpriteFont font, Texture2D pixel, float uiScale, int sw, int sh)
         {
             var p = _rejected!;
-            sb.Draw(pixel, new Rectangle(0, 0, sw, sh), Color.Black * 0.6f);
-            int w = Math.Min(Px(600, uiScale), sw - 32), h = Px(220, uiScale, 160);
-            int x = (sw - w) / 2, y = (sh - h) / 2;
-            DrawPanel(sb, pixel, x, y, w, h, BG_MEDIUM, ACCENT_ERROR, 2, ACCENT_ERROR);
-            int pad = Px(20, uiScale, 12);
-            int titleF = FontPx(20, uiScale, 14, 28), textF = FontPx(13, uiScale, 10, 18);
-            DrawCenteredTextInPanel(sb, font, "Your song was dropped", x, y + Px(16, uiScale), w, ACCENT_ERROR, titleF, shadow: true);
-            var lines = WrapTextToWidth(font, p.Reason, w - pad * 2, textF).Split('\n');
-            for (int i = 0; i < lines.Length && i < 3; i++)
-                DrawCenteredTextInPanel(sb, font, lines[i], x, y + Px(54, uiScale) + i * Px(20, uiScale), w, TEXT_PRIMARY, textF);
-            DrawCenteredTextInPanel(sb, font, "Pick another song for this turn.", x, y + Px(120, uiScale), w, TEXT_SECONDARY, textF);
-            int bh = Px(36, uiScale, 28), bw = (w - pad * 3) / 2, by = y + h - pad - bh;
             bool mine = Room.IsMyTurn;
+            var text = new List<(string, Color)> { (p.Reason, TEXT_PRIMARY) };
+            if (mine) text.Add(("Pick another song for this turn.", TEXT_SECONDARY));
             if (mine)
-            {
-                DrawRoomButton(sb, font, pixel, uiScale, "rejected-ok", new Rectangle(x + pad, by, bw, bh), "ESC  Later", TEXT_SECONDARY);
-                DrawRoomButton(sb, font, pixel, uiScale, "rejected-pick", new Rectangle(x + pad * 2 + bw, by, bw, bh), "PICK ANOTHER", ACCENT_SUCCESS, strong: true);
-            }
+                DrawModal(sb, font, pixel, sw, sh, "rejected", ACCENT_ERROR, "Your song was dropped", ACCENT_ERROR, text,
+                    new ModalButton("rejected-ok", "Later", TEXT_SECONDARY),
+                    new ModalButton("rejected-pick", "Pick another", ACCENT_SUCCESS, Strong: true));
             else
-            {
-                DrawRoomButton(sb, font, pixel, uiScale, "rejected-ok", new Rectangle(x + (w - bw) / 2, by, bw, bh), "OK", ACCENT_WARNING, strong: true);
-            }
+                DrawModal(sb, font, pixel, sw, sh, "rejected", ACCENT_ERROR, "Your song was dropped", ACCENT_ERROR, text,
+                    null, new ModalButton("rejected-ok", "OK", ACCENT_WARNING, Strong: true));
         }
 
         private void OpenSongSelect()
@@ -959,16 +947,11 @@ namespace FunkyMakerPlayer.Multiplayer
 
         private void DrawKickConfirm(SpriteBatch sb, SpriteFont font, Texture2D pixel, float uiScale, int sw, int sh)
         {
-            sb.Draw(pixel, new Rectangle(0, 0, sw, sh), Color.Black * 0.6f);
-            int w = Math.Min(Px(460, uiScale), sw - 32), h = Px(160, uiScale, 120);
-            int x = (sw - w) / 2, y = (sh - h) / 2;
-            DrawPanel(sb, pixel, x, y, w, h, BG_MEDIUM, ACCENT_ERROR, 2, ACCENT_ERROR);
             string name = Room.NameOf(_kickConfirmId ?? "");
-            DrawCenteredTextInPanel(sb, font, $"Kick {name}?", x, y + Px(22, uiScale), w, TEXT_PRIMARY, FontPx(20, uiScale, 14, 28), shadow: true);
-            DrawCenteredTextInPanel(sb, font, "They can't rejoin for 5 minutes.", x, y + Px(56, uiScale), w, TEXT_SECONDARY, FontPx(13, uiScale, 10, 18));
-            int pad = Px(20, uiScale, 12), bh = Px(36, uiScale, 28), bw = (w - pad * 3) / 2, by = y + h - pad - bh;
-            DrawRoomButton(sb, font, pixel, uiScale, "kick-no", new Rectangle(x + pad, by, bw, bh), "Cancel", TEXT_SECONDARY);
-            DrawRoomButton(sb, font, pixel, uiScale, "kick-yes", new Rectangle(x + pad * 2 + bw, by, bw, bh), "KICK", ACCENT_ERROR, strong: true);
+            DrawModal(sb, font, pixel, sw, sh, "kick", ACCENT_ERROR, $"Kick {name}?", ACCENT_ERROR,
+                new[] { ("They'll be removed from the room and can't rejoin for 5 minutes.", TEXT_SECONDARY) },
+                new ModalButton("kick-no", "Cancel", TEXT_SECONDARY),
+                new ModalButton("kick-yes", "Kick", ACCENT_ERROR, Strong: true));
         }
     }
 }

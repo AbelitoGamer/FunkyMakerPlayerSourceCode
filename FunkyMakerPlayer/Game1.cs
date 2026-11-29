@@ -931,10 +931,10 @@ public partial class Game1 : Game
             // Check mods/fonts/ first using PlatformPaths (works on Android publicmods)
             string modsFontsFolder = PlatformPaths.GetFontsPath();
             string[] customFontPaths = {
-                Path.Combine(modsFontsFolder, "main.otf"),
-                Path.Combine(modsFontsFolder, "main.ttf"),
-                Path.Combine(modsFontsFolder, "MilkyNice.otf"),
-                Path.Combine(modsFontsFolder, "MilkyNice.ttf")
+                CaseInsensitivePaths.Find(modsFontsFolder, "main.otf"),
+                CaseInsensitivePaths.Find(modsFontsFolder, "main.ttf"),
+                CaseInsensitivePaths.Find(modsFontsFolder, "MilkyNice.otf"),
+                CaseInsensitivePaths.Find(modsFontsFolder, "MilkyNice.ttf")
             };
             
             foreach (var customPath in customFontPaths)
@@ -1358,7 +1358,7 @@ public partial class Game1 : Game
         bool typingText = (_inLevelSelector && _levelSelector != null && _levelSelector.IsTypingName) ||
                           (_inMultiplayer && _multiplayerMenu != null && _multiplayerMenu.IsEditingText) ||
                           (_inFreeplay && _freeplay != null && _freeplay.IsTypingSearch) ||
-                          (_settingsManager?.IsActive == true && _settingsManager.IsSearching);
+                          (_settingsManager?.IsActive == true && _settingsManager.IsSearchFocused);
         bool allowVolumeHotkeys = !suppressUserInput && !_keyBindOverlay.IsActive && !_inEditor && !typingText;
         if (allowVolumeHotkeys)
         {
@@ -1699,7 +1699,9 @@ public partial class Game1 : Game
         // ── Settings menu ────────────────────────────────────────────────────
         if (_settingsManager?.IsActive == true && _settingsManager != null)
         {
-            // Search box: letters / digits typed anywhere filter every tab
+            // Search box (when clicked): typed letters / digits filter every tab. While it has the
+            // keyboard, Enter / Space / Left / Right belong to it (Enter leaves it), not to the rows.
+            bool typingSearch = _settingsManager.IsSearchFocused;
             _settingsManager.UpdateSearch(kb, _prevKb, dt, discardTyping: _keyCaptureHoldoff);
 
             // Up/Down navigation (releases focus cleanly when switching option; skips section headers)
@@ -1719,8 +1721,9 @@ public partial class Game1 : Game
 
             // Enter or Space: executes toggle/action OR focuses/unfocuses adjustable option
             // (Space types into the search while searching)
-            if ((kb.IsKeyDown(Keys.Enter) && !_prevKb.IsKeyDown(Keys.Enter)) ||
-                (!_settingsManager.IsSearching && kb.IsKeyDown(Keys.Space) && !_prevKb.IsKeyDown(Keys.Space)))
+            if (!typingSearch &&
+                ((kb.IsKeyDown(Keys.Enter) && !_prevKb.IsKeyDown(Keys.Enter)) ||
+                 (kb.IsKeyDown(Keys.Space) && !_prevKb.IsKeyDown(Keys.Space))))
             {
                 var result = _settingsManager.HandleSelectAction(this);
                 ApplySettingsSelectResult(result);
@@ -1729,7 +1732,7 @@ public partial class Game1 : Game
             // Left/Right: when focused adjusts value; when unfocused switches tabs
             bool leftPressed = kb.IsKeyDown(Keys.Left) && !_prevKb.IsKeyDown(Keys.Left);
             bool rightPressed = kb.IsKeyDown(Keys.Right) && !_prevKb.IsKeyDown(Keys.Right);
-            if (leftPressed || rightPressed)
+            if (!typingSearch && (leftPressed || rightPressed))
             {
                 if (_settingsManager.IsFocused)
                 {
@@ -1764,6 +1767,15 @@ public partial class Game1 : Game
         // ── Freeplay menu ────────────────────────────────────────────────────
         if (_inFreeplay && _freeplay != null && _loadingScreen == null)
         {
+            // A FOLDER ACCESS import is copying (or its summary is open): its screen stays up (ModsImport).
+            if (_modsHelpScreen != null && ModsImport.NeedsScreen && !_modsHelpScreen.IsVisible)
+            {
+                _modsHelpScreen.Show();
+#if ANDROID
+                _touchControls?.SetAllControlsVisible(false);
+#endif
+            }
+
             // Update mods help screen if visible
             if (_modsHelpScreen != null && _modsHelpScreen.IsVisible)
             {

@@ -13,7 +13,7 @@ namespace FunkyMakerPlayer;
 /// <item><c>FMP_WINDOW=1200x540</c>: window size at startup (e.g. a 2400×1080 phone at half size).</item>
 /// <item><c>FMP_TOUCH_SIM=1.5</c>: pretend to be a touch device with that <see cref="UI.UiScale.Touch"/>
 /// factor (menus get bigger exactly as on a phone; <see cref="UI.PointerInput.IsTouch"/> is true).</item>
-/// <item><c>FMP_OPEN=settings[:tab] | freeplay | editors | credits | replays | online[:create/browser/settings/top/recent/stats/detail] | modsfolder | folderaccess | notice | level | pause</c>:
+/// <item><c>FMP_OPEN=settings[:tab] | freeplay | editors | credits | replays | online[:create/browser/settings/top/recent/stats/detail] | modsfolder | folderaccess | importing | imported | notice | level | pause</c>:
 /// screen to open after start (<c>level</c> / <c>pause</c> load <c>FMP_LEVEL</c>; <c>pause</c> pauses 6 s in).</item>
 /// <item><c>FMP_SHOT=path.png</c> (+ <c>FMP_SHOT_DELAY</c> seconds, default 4): save the window to a
 /// PNG and quit.</item>
@@ -98,6 +98,11 @@ public partial class Game1
                 _devOnlineSub = parts[1].ToLowerInvariant();
                 break;
             case "folderaccess":
+                _modsHelpScreen?.Show();
+                break;
+            case "importing":
+            case "imported":
+                ModsImport.DevFake(finished: parts[0] == "imported");
                 _modsHelpScreen?.Show();
                 break;
             case "notice":
