@@ -131,6 +131,13 @@ public partial class Game1
                     if (parts.Length > 1) _arrowsMenu.DevOpen(parts[1]);
                 }
                 break;
+            case "splashes":
+                if (_splashMenu != null)
+                {
+                    _splashMenu.Open(GraphicsDevice);
+                    if (parts.Length > 1) _splashMenu.DevOpen(parts[1]);
+                }
+                break;
             default:
                 _freeplay.DevOpen(parts[0].ToLowerInvariant());
                 break;

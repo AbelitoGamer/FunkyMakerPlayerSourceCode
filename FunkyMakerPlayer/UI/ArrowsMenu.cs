@@ -32,7 +32,7 @@ public class ArrowsMenu : IScreenOverlay
     private int _visibleRows = 10;
 
     // ── Skin creator sub-screen state ────────────────────────────────────────
-    private enum CreatorTab { AtlasXml = 0, Fmm = 1 }
+    private enum CreatorTab { AtlasXml = 0, Fmm = 1, Osu = 2 }
 
     private enum PickTarget
     {
@@ -43,7 +43,8 @@ public class ArrowsMenu : IScreenOverlay
         XmlNegPng, XmlNegXml,
         XmlPosPng, XmlPosXml,
         XmlMissAudio,
-        FmmNotePng, FmmGoodPng, FmmBadPng, FmmHoldTrailPng, FmmHoldEndPng, FmmMissAudio
+        FmmNotePng, FmmGoodPng, FmmBadPng, FmmHoldTrailPng, FmmHoldEndPng, FmmMissAudio,
+        OsuArchive, OsuFolder, OsuMissAudio
     }
 
     private sealed class AtlasSlotCache
@@ -110,7 +111,7 @@ public class ArrowsMenu : IScreenOverlay
 
     private Rectangle _addBtnRect;
     private Rectangle _creatorBackRect, _creatorCreateRect;
-    private Rectangle _tabXmlRect, _tabFmmRect;
+    private Rectangle _tabXmlRect, _tabFmmRect, _tabOsuRect;
     private Rectangle _subFilesRect, _subPropsRect;
     private Rectangle _nameBoxRect, _zipBtnRect, _folderBtnRect;
     private readonly List<HitBox> _creatorHits = new();
@@ -132,6 +133,14 @@ public class ArrowsMenu : IScreenOverlay
     private readonly SlotFile _fmmTrail = new(), _fmmEnd = new();
     private readonly List<SlotFile> _fmmMissList = new();
     private NoteStyleImporter.SkinOptions _fmmOpts = NoteStyleImporter.SkinOptions.DefaultForFmm();
+
+    // osu!mania (.osk / skin folder + optional miss sounds)
+    private string? _osuStagingDir;
+    private string _osuSourceDisplay = "";
+    private string _osuInfoLine = "";
+    private NoteStyle? _osuPreviewStyle;
+    private readonly List<SlotFile> _osuMissList = new();
+    private readonly NoteStyleImporter.SkinOptions _osuOpts = NoteStyleImporter.SkinOptions.DefaultForAtlas();
 
     private string _statusMessage = "";
     private bool _statusIsError = false;
@@ -204,6 +213,11 @@ public class ArrowsMenu : IScreenOverlay
             _creatorTab = CreatorTab.Fmm;
             if (m.Contains("props")) _creatorSubView = CreatorSubView.Properties;
             if (m.Contains("demo")) DevLoadDemo(fmm: true);
+        }
+        else if (m.StartsWith("osk") || m.StartsWith("osu") || m == "addosk")
+        {
+            OpenCreator();
+            _creatorTab = CreatorTab.Osu;
         }
         else if (m == "add" || m == "addxml")
         {
@@ -278,12 +292,12 @@ public class ArrowsMenu : IScreenOverlay
         if (readyPick != null)
         {
             _androidPickerBusy = false;
-            if (readyPick.Target is PickTarget.XmlMissAudio or PickTarget.FmmMissAudio && readyPick.MultiPaths != null)
+            if (readyPick.Target is PickTarget.XmlMissAudio or PickTarget.FmmMissAudio or PickTarget.OsuMissAudio && readyPick.MultiPaths != null)
                 HandlePickedMissAudios(readyPick.Target, readyPick.MultiPaths);
             else if (!string.IsNullOrEmpty(readyPick.Path))
             {
-                if (readyPick.Target == PickTarget.Folder)
-                    HandlePickedFolder(readyPick.Path, readyPick.DisplayName, graphicsDevice);
+                if (readyPick.Target == PickTarget.Folder || readyPick.Target == PickTarget.OsuFolder)
+                    HandlePickedFolder(readyPick.Path, readyPick.DisplayName, graphicsDevice, readyPick.Target == PickTarget.OsuFolder || _creatorTab == CreatorTab.Osu);
                 else
                     HandlePickedFile(readyPick.Target, readyPick.Path, readyPick.DisplayName, graphicsDevice);
             }
@@ -437,7 +451,7 @@ public class ArrowsMenu : IScreenOverlay
         }
         if (kb.IsKeyDown(Keys.Tab) && !prevKb.IsKeyDown(Keys.Tab))
         {
-            _creatorTab = _creatorTab == CreatorTab.AtlasXml ? CreatorTab.Fmm : CreatorTab.AtlasXml;
+            _creatorTab = (CreatorTab)(((int)_creatorTab + 1) % 3);
             return;
         }
 
@@ -457,10 +471,19 @@ public class ArrowsMenu : IScreenOverlay
         if (_creatorCreateRect.Contains(_mousePos)) { SubmitCreate(graphicsDevice); return; }
         if (_tabXmlRect.Contains(_mousePos)) { _creatorTab = CreatorTab.AtlasXml; return; }
         if (_tabFmmRect.Contains(_mousePos)) { _creatorTab = CreatorTab.Fmm; return; }
+        if (_tabOsuRect.Contains(_mousePos)) { _creatorTab = CreatorTab.Osu; return; }
         if (_subFilesRect.Contains(_mousePos)) { _creatorSubView = CreatorSubView.Files; return; }
         if (_subPropsRect.Contains(_mousePos)) { _creatorSubView = CreatorSubView.Properties; return; }
-        if (_zipBtnRect.Contains(_mousePos)) { StartPickFile(PickTarget.ZipArchive, graphicsDevice); return; }
-        if (_folderBtnRect.Contains(_mousePos)) { StartPickFolder(graphicsDevice); return; }
+        if (_zipBtnRect.Contains(_mousePos))
+        {
+            StartPickFile(_creatorTab == CreatorTab.Osu ? PickTarget.OsuArchive : PickTarget.ZipArchive, graphicsDevice);
+            return;
+        }
+        if (_folderBtnRect.Contains(_mousePos))
+        {
+            StartPickFolder(graphicsDevice, forOsu: _creatorTab == CreatorTab.Osu);
+            return;
+        }
 
         foreach (var sl in _creatorSliders)
         {
@@ -514,7 +537,7 @@ public class ArrowsMenu : IScreenOverlay
 
     private void StartPickFile(PickTarget target, GraphicsDevice gd)
     {
-        if (target is PickTarget.XmlMissAudio or PickTarget.FmmMissAudio)
+        if (target is PickTarget.XmlMissAudio or PickTarget.FmmMissAudio or PickTarget.OsuMissAudio)
         {
             StartPickMissAudios(target);
             return;
@@ -567,7 +590,12 @@ public class ArrowsMenu : IScreenOverlay
 
     private void HandlePickedMissAudios(PickTarget target, IReadOnlyList<string> paths)
     {
-        var list = target == PickTarget.XmlMissAudio ? _xmlMissList : _fmmMissList;
+        var list = target switch
+        {
+            PickTarget.XmlMissAudio => _xmlMissList,
+            PickTarget.OsuMissAudio => _osuMissList,
+            _ => _fmmMissList
+        };
         int added = 0;
         foreach (string path in paths)
         {
@@ -591,7 +619,7 @@ public class ArrowsMenu : IScreenOverlay
             SetStatus($"Added {added} miss sound(s) (total: {list.Count})", isError: false, duration: 3.0f);
     }
 
-    private void StartPickFolder(GraphicsDevice gd)
+    private void StartPickFolder(GraphicsDevice gd, bool forOsu = false)
     {
 #if ANDROID
         _androidPickerBusy = true;
@@ -601,21 +629,28 @@ public class ArrowsMenu : IScreenOverlay
             var (stagingDir, folderName) = await PlatformPaths.OpenDirectoryPickerToStagingAsync();
             Interlocked.Exchange(ref _pendingPick, new PendingAndroidPick
             {
-                Target = PickTarget.Folder, Path = stagingDir, DisplayName = folderName
+                Target = forOsu ? PickTarget.OsuFolder : PickTarget.Folder, Path = stagingDir, DisplayName = folderName
             });
         });
 #elif !BLAZORGL
-        string? dir = PlatformPaths.PickDesktopFolder("Select Note Style Folder (FMM or Codename Atlas)");
+        string? dir = PlatformPaths.PickDesktopFolder(forOsu
+            ? "Select osu!mania Skin Folder"
+            : "Select Note Style Folder (FMM or Codename Atlas)");
         SyncAllInput();
         if (!string.IsNullOrEmpty(dir))
-            HandlePickedFolder(dir, Path.GetFileName(dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)), gd);
+            HandlePickedFolder(dir, Path.GetFileName(dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)), gd, forOsu);
 #endif
     }
 
-    private void HandlePickedFolder(string folderPath, string displayName, GraphicsDevice gd)
+    private void HandlePickedFolder(string folderPath, string displayName, GraphicsDevice gd, bool forOsu = false)
     {
         try
         {
+            if (forOsu || Osu.OsuManiaSkin.IsSkinFolder(folderPath))
+            {
+                LoadOsuPreviewFromPath(folderPath, displayName, gd);
+                return;
+            }
             string? preferred = !string.IsNullOrWhiteSpace(_skinName)
                 ? _skinName
                 : (!string.IsNullOrWhiteSpace(displayName) ? displayName : null);
@@ -632,18 +667,49 @@ public class ArrowsMenu : IScreenOverlay
 
     private static (string Filter, string Title) FilterForTarget(PickTarget target) => target switch
     {
-        PickTarget.ZipArchive => ("Skin Archive (*.zip;*.rar)\0*.ZIP;*.zip;*.RAR;*.rar\0All Files (*.*)\0*.*\0\0", "Select Note Style Archive (.zip / .rar)"),
+        PickTarget.OsuArchive => ("osu! Skin (*.osk;*.zip;*.rar)\0*.OSK;*.osk;*.ZIP;*.zip;*.RAR;*.rar\0All Files (*.*)\0*.*\0\0", "Select osu!mania Skin (.osk / .zip)"),
+        PickTarget.ZipArchive => ("Skin Archive (*.zip;*.rar;*.osk)\0*.ZIP;*.zip;*.RAR;*.rar;*.OSK;*.osk\0All Files (*.*)\0*.*\0\0", "Select Note Style Archive (.zip / .rar / .osk)"),
         PickTarget.XmlMainXml or PickTarget.XmlNegXml or PickTarget.XmlPosXml =>
             ("Sparrow XML (*.xml)\0*.XML;*.xml\0All Files (*.*)\0*.*\0\0", "Select Sparrow Atlas XML (.xml)"),
-        PickTarget.XmlMissAudio or PickTarget.FmmMissAudio =>
+        PickTarget.XmlMissAudio or PickTarget.FmmMissAudio or PickTarget.OsuMissAudio =>
             ("Audio (*.ogg;*.wav;*.mp3)\0*.OGG;*.ogg;*.WAV;*.wav;*.MP3;*.mp3\0All Files (*.*)\0*.*\0\0", "Select Miss Sound"),
         _ => ("PNG Image (*.png)\0*.PNG;*.png\0All Files (*.*)\0*.*\0\0", "Select Arrow PNG Image")
     };
 
+    private void LoadOsuPreviewFromPath(string pathOrFolder, string displayName, GraphicsDevice gd)
+    {
+        var prep = NoteStyleImporter.PrepareOsuPreview(pathOrFolder, gd);
+        if (!prep.Success || string.IsNullOrEmpty(prep.StagingDir) || prep.PreviewStyle == null)
+        {
+            SetStatus(prep.Error, isError: true, duration: 4.5f);
+            return;
+        }
+
+        ClearOsuCreatorSlot();
+        _osuStagingDir = prep.StagingDir;
+        _osuPreviewStyle = prep.PreviewStyle;
+        _osuSourceDisplay = string.IsNullOrWhiteSpace(displayName) ? Path.GetFileName(pathOrFolder) : displayName;
+        _osuInfoLine = prep.InfoLine;
+        _creatorTab = CreatorTab.Osu;
+        if (string.IsNullOrWhiteSpace(_skinName))
+            _skinName = prep.SuggestedName;
+        SetStatus($"Loaded osu! skin preview: {_osuSourceDisplay}", isError: false, duration: 3.0f);
+    }
+
     private void HandlePickedFile(PickTarget target, string path, string displayName, GraphicsDevice gd)
     {
+        if (target == PickTarget.OsuArchive)
+        {
+            LoadOsuPreviewFromPath(path, displayName, gd);
+            return;
+        }
         if (target == PickTarget.ZipArchive)
         {
+            if (Osu.OsuLibrary.IsSkinArchive(displayName) || Osu.OsuLibrary.IsSkinArchive(path))
+            {
+                LoadOsuPreviewFromPath(path, displayName, gd);
+                return;
+            }
             var res = NoteStyleImporter.ImportFromFiles(new[] { path }, gd);
             ApplyFinishedImport(res, gd);
             return;
@@ -658,7 +724,7 @@ public class ArrowsMenu : IScreenOverlay
                 return;
             }
         }
-        else if (target is PickTarget.XmlMissAudio or PickTarget.FmmMissAudio)
+        else if (target is PickTarget.XmlMissAudio or PickTarget.FmmMissAudio or PickTarget.OsuMissAudio)
         {
             if (!string.Equals(ext, ".ogg", StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(ext, ".wav", StringComparison.OrdinalIgnoreCase) &&
@@ -879,6 +945,13 @@ public class ArrowsMenu : IScreenOverlay
                 if (sf.HasFile) slots.MissSounds.Add(sf.Path!);
             res = NoteStyleImporter.CreateAtlasFromSlots(slots, gd);
         }
+        else if (_creatorTab == CreatorTab.Osu)
+        {
+            var missPaths = new List<string>();
+            foreach (var sf in _osuMissList)
+                if (sf.HasFile) missPaths.Add(sf.Path!);
+            res = NoteStyleImporter.CreateOsuFromStaging(_osuStagingDir ?? "", _skinName, missPaths, gd);
+        }
         else
         {
             var slots = new NoteStyleImporter.FmmSlots
@@ -931,6 +1004,8 @@ public class ArrowsMenu : IScreenOverlay
         _fmmTrail.Clear(); _fmmEnd.Clear();
         _fmmMissList.Clear();
         _fmmOpts = NoteStyleImporter.SkinOptions.DefaultForFmm();
+        ClearOsuCreatorSlot();
+        _osuMissList.Clear();
         _skinName = "";
 #if ANDROID
         if (!string.IsNullOrEmpty(_androidStagingDir))
@@ -939,6 +1014,18 @@ public class ArrowsMenu : IScreenOverlay
             _androidStagingDir = null;
         }
 #endif
+    }
+
+    private void ClearOsuCreatorSlot()
+    {
+        _osuPreviewStyle = null;
+        _osuSourceDisplay = "";
+        _osuInfoLine = "";
+        if (!string.IsNullOrEmpty(_osuStagingDir))
+        {
+            try { if (Directory.Exists(_osuStagingDir)) Directory.Delete(_osuStagingDir, true); } catch { }
+            _osuStagingDir = null;
+        }
     }
 
     private void SyncAllInput()
@@ -1117,7 +1204,13 @@ public class ArrowsMenu : IScreenOverlay
         Color cyan = new Color(0x44, 0xCC, 0xFF);
         Color green = new Color(0x44, 0xEE, 0x88);
         Color amber = new Color(0xFF, 0xBB, 0x44);
-        Color activeTabColor = _creatorTab == CreatorTab.AtlasXml ? cyan : pink;
+        Color osuOrange = new Color(0xFF, 0x88, 0x44);
+        Color activeTabColor = _creatorTab switch
+        {
+            CreatorTab.AtlasXml => cyan,
+            CreatorTab.Fmm => pink,
+            _ => osuOrange
+        };
 
         // Opaque dark canvas so underlying menu letters do not bleed through
         DrawRect(sb, 0, 0, sw, sh, new Color(10, 10, 18));
@@ -1133,9 +1226,12 @@ public class ArrowsMenu : IScreenOverlay
         int bw = (int)(bh * 2.8f);
         int bgap = Math.Max(8, bh / 3);
         int by = (hh - bh) / 2;
-        bool readyToCreate = _creatorTab == CreatorTab.AtlasXml
-            ? (_xmlMainPng.HasFile && _xmlMainXml.HasFile)
-            : _fmmNote.HasFile;
+        bool readyToCreate = _creatorTab switch
+        {
+            CreatorTab.AtlasXml => _xmlMainPng.HasFile && _xmlMainXml.HasFile,
+            CreatorTab.Fmm => _fmmNote.HasFile,
+            _ => _osuPreviewStyle != null && !string.IsNullOrEmpty(_osuStagingDir)
+        };
         _creatorCreateRect = new Rectangle(sw - bgap - bw, by, bw, bh);
         _creatorBackRect = new Rectangle(_creatorCreateRect.X - bgap - bw, by, bw, bh);
         DrawButton(sb, _creatorBackRect, "BACK", _creatorBackRect.Contains(_mousePos), Color.White * 0.45f, u);
@@ -1149,13 +1245,15 @@ public class ArrowsMenu : IScreenOverlay
         int y = hh + Math.Clamp(Sc(8, u), 6, Sc(14, u));
         int rowGap = Math.Clamp(Sc(8, u), 6, Sc(12, u));
 
-        // Row 1: 2 Mode Tabs
+        // Row 1: 3 Mode Tabs (Codename XML | Funky Maker FMM | osu!mania .osk)
         int tabH = Math.Clamp(Sc(36, u), 32, Sc(44, u));
-        int tabW = (contentW - rowGap) / 2;
+        int tabW = (contentW - rowGap * 2) / 3;
         _tabXmlRect = new Rectangle(layoutX, y, tabW, tabH);
-        _tabFmmRect = new Rectangle(layoutX + tabW + rowGap, y, contentW - tabW - rowGap, tabH);
+        _tabFmmRect = new Rectangle(layoutX + tabW + rowGap, y, tabW, tabH);
+        _tabOsuRect = new Rectangle(_tabFmmRect.Right + rowGap, y, contentW - tabW * 2 - rowGap * 2, tabH);
         DrawTabButton(sb, _tabXmlRect, "1. CODENAME (ATLAS XML)", _creatorTab == CreatorTab.AtlasXml, cyan, u);
         DrawTabButton(sb, _tabFmmRect, "2. FUNKY MAKER (FMM)", _creatorTab == CreatorTab.Fmm, pink, u);
+        DrawTabButton(sb, _tabOsuRect, "3. OSU!MANIA (.OSK)", _creatorTab == CreatorTab.Osu, osuOrange, u);
         y += tabH + rowGap;
 
         // Row 2: Skin Name + .ZIP/.RAR + FOLDER quick import
@@ -1203,14 +1301,19 @@ public class ArrowsMenu : IScreenOverlay
 
         if (_creatorSubView == CreatorSubView.Properties)
         {
-            DrawSkinPropertiesSection(sb, layoutX, leftBodyY, leftW, leftBodyH, u, sh, activeTabColor);
+            if (_creatorTab == CreatorTab.Osu)
+                DrawOsuPropertiesInfo(sb, layoutX, leftBodyY, leftW, leftBodyH, u, sh, osuOrange);
+            else
+                DrawSkinPropertiesSection(sb, layoutX, leftBodyY, leftW, leftBodyH, u, sh, activeTabColor);
         }
         else
         {
             if (_creatorTab == CreatorTab.AtlasXml)
                 DrawAtlasXmlSection(sb, layoutX, leftBodyY, leftW, leftBodyH, u, sh, cyan);
-            else
+            else if (_creatorTab == CreatorTab.Fmm)
                 DrawFmmSection(sb, layoutX, leftBodyY, leftW, leftBodyH, u, sh, pink);
+            else
+                DrawOsuSection(sb, layoutX, leftBodyY, leftW, leftBodyH, u, sh, osuOrange);
         }
 
         DrawCreatorPreviewPane(sb, new Rectangle(layoutX + leftW + paneGap, y, rightW, bodyH), activeTabColor, readyToCreate, u, sh);
@@ -1226,14 +1329,110 @@ public class ArrowsMenu : IScreenOverlay
         else
         {
             string cHint = _creatorSubView == CreatorSubView.Properties
-                ? "Adjust sizes, opacity, shadow, lane colors, and Bad/Good note colors with live preview."
-                : (_creatorTab == CreatorTab.AtlasXml
-                    ? "Slot 1 (PNG+XML) required. Damage (X) & Good (O) slots support multi-lane or single-sprite XMLs."
-                    : "note.png required (auto-rotated). Optional holds, Bad/Good PNGs, and multiple Miss SFX.");
+                ? (_creatorTab == CreatorTab.Osu
+                    ? "osu!mania skins auto-scale 4K lanes from skin.ini (no skin.json needed)."
+                    : "Adjust sizes, opacity, shadow, lane colors, and Bad/Good note colors with live preview.")
+                : _creatorTab switch
+                {
+                    CreatorTab.AtlasXml => "Slot 1 (PNG+XML) required. Damage (X) & Good (O) slots support multi-lane or single-sprite XMLs.",
+                    CreatorTab.Fmm => "note.png required (auto-rotated). Optional holds, Bad/Good PNGs, and multiple Miss SFX.",
+                    _ => "Select a .osk archive (or osu!mania skin folder). Optional custom Miss SFX can also be added."
+                };
             int hf = Math.Clamp((int)(sh * 0.019f), 12, Sc(17, u));
             Vector2 hsz = MeasureText(cHint, hf, 0.54f);
             DrawText(sb, cHint, new Vector2((sw - hsz.X) / 2f, sh - hsz.Y - 4 * u), Color.White * 0.45f, hf, 0.54f);
         }
+    }
+
+    private void DrawOsuSection(SpriteBatch sb, int x, int y, int w, int h, float u, int sh, Color accent)
+    {
+        int gap = Math.Clamp(Sc(8, u), 6, Sc(12, u));
+        int colW = (w - gap) / 2;
+        int rw = w - colW - gap;
+        int rowH = Math.Min(Sc(220, u), Math.Max(120, h));
+
+        var card = new Rectangle(x, y, colW, rowH);
+        DrawBoxOutline(sb, card, new Color(18, 20, 32), accent * 0.55f);
+
+        int pad = Math.Clamp(Sc(12, u), 8, Sc(16, u));
+        int titleF = Math.Clamp((int)(sh * 0.025f), 14, Sc(21, u));
+        int subF = Math.Clamp((int)(sh * 0.019f), 12, Sc(16, u));
+        int btnH = Math.Clamp((int)(rowH * 0.22f), 30, Sc(40, u));
+
+        bool hasOsu = _osuPreviewStyle != null && !string.IsNullOrEmpty(_osuStagingDir);
+        Color green = new Color(0x44, 0xEE, 0x88);
+
+        DrawText(sb, "osu!mania Skin (.osk)", new Vector2(card.X + pad, card.Y + pad), Color.White, titleF, 0.62f);
+        DrawBadgeRight(sb, card.Right - pad, card.Y + pad + 1, "REQ",
+            hasOsu ? green : new Color(0xFF, 0xBB, 0x44), Math.Max(11, subF - 1));
+
+        string srcLine = hasOsu
+            ? $"Loaded: {ShortName(_osuSourceDisplay, 26)}"
+            : "Source: not selected (.osk / .zip / folder)";
+        string infoLine = hasOsu
+            ? _osuInfoLine
+            : "Supports skin.ini [Mania] 4K, @2x & hold trails";
+
+        int infoY = card.Y + pad + titleF + Sc(10, u);
+        DrawText(sb, srcLine, new Vector2(card.X + pad, infoY),
+            hasOsu ? green * 0.92f : Color.White * 0.6f, subF, 0.52f);
+        DrawText(sb, infoLine, new Vector2(card.X + pad, infoY + subF + 6),
+            Color.White * (hasOsu ? 0.72f : 0.45f), subF, 0.50f);
+
+        // Mini 4-lane note thumbnail preview inside the card
+        int thumbRowY = infoY + subF * 2 + Sc(16, u);
+        int thumbRowH = Math.Max(0, card.Bottom - pad - btnH - Sc(10, u) - thumbRowY);
+        if (hasOsu && _osuPreviewStyle != null && thumbRowH >= 28)
+        {
+            int sq = Math.Min(thumbRowH, Sc(48, u));
+            for (int lane = 0; lane < 4; lane++)
+            {
+                var box = new Rectangle(card.X + pad + lane * (sq + Sc(8, u)), thumbRowY, sq, sq);
+                DrawBoxOutline(sb, box, Color.Black * 0.45f, accent * 0.35f);
+                if (_osuPreviewStyle.GetNoteFrame(lane, 0) is AtlasFrame nf)
+                    DrawAtlasFrameFit(sb, nf, box.Center.X, box.Center.Y, sq - 6, Color.White);
+            }
+        }
+
+        int btnY = card.Bottom - pad - btnH;
+        int btnGap = Math.Clamp(Sc(6, u), 4, Sc(8, u));
+        int clearW = hasOsu ? Math.Clamp(Sc(32, u), 28, Sc(38, u)) : 0;
+        int availW = card.Width - pad * 2 - (clearW > 0 ? clearW + btnGap : 0);
+        int pickW = Math.Max(80, (availW - btnGap) / 2);
+
+        if (clearW > 0)
+        {
+            var clearRect = new Rectangle(card.Right - pad - clearW, btnY, clearW, btnH);
+            DrawButton(sb, clearRect, "X", clearRect.Contains(_mousePos), new Color(0xFF, 0x55, 0x66), u);
+            _creatorHits.Add(new HitBox { Rect = clearRect, OnActivate = ClearOsuCreatorSlot });
+        }
+
+        var oskRect = new Rectangle(card.X + pad, btnY, pickW, btnH);
+        var dirRect = new Rectangle(oskRect.Right + btnGap, btnY, availW - pickW - btnGap, btnH);
+        DrawButton(sb, oskRect, hasOsu ? "CHANGE .OSK" : "PICK .OSK", oskRect.Contains(_mousePos), hasOsu ? green : accent, u);
+        DrawButton(sb, dirRect, "PICK FOLDER", dirRect.Contains(_mousePos), accent * 0.85f, u);
+        _creatorHits.Add(new HitBox { Rect = oskRect, OnActivate = () => StartPickFile(PickTarget.OsuArchive, _pixel.GraphicsDevice) });
+        _creatorHits.Add(new HitBox { Rect = dirRect, OnActivate = () => StartPickFolder(_pixel.GraphicsDevice, forOsu: true) });
+
+        DrawFmmMissCard(sb, new Rectangle(x + colW + gap, y, rw, rowH),
+            _osuMissList, PickTarget.OsuMissAudio, accent, u, sh);
+    }
+
+    private void DrawOsuPropertiesInfo(SpriteBatch sb, int x, int y, int w, int h, float u, int sh, Color accent)
+    {
+        var box = new Rectangle(x, y, w, Math.Min(Sc(200, u), h));
+        DrawBoxOutline(sb, box, new Color(18, 20, 32), accent * 0.45f);
+        int pad = Math.Clamp(Sc(14, u), 10, Sc(18, u));
+        int titleF = Math.Clamp((int)(sh * 0.025f), 14, Sc(22, u));
+        int subF = Math.Clamp((int)(sh * 0.019f), 12, Sc(17, u));
+        DrawText(sb, "OSU!MANIA SKIN PROPERTIES", new Vector2(box.X + pad, box.Y + pad), accent, titleF, 0.62f);
+        DrawText(sb, "osu!mania skins are configured by skin.ini ([Mania] Keys: 4) and auto-scaled to fit 4K lanes.",
+            new Vector2(box.X + pad, box.Y + pad + titleF + Sc(10, u)), Color.White * 0.8f, subF, 0.52f);
+        DrawText(sb, "Receptors, hold trails and @2x sprites are converted automatically on import (no skin.json used).",
+            new Vector2(box.X + pad, box.Y + pad + titleF + subF + Sc(16, u)), Color.White * 0.58f, subF, 0.50f);
+        if (!string.IsNullOrEmpty(_osuInfoLine))
+            DrawText(sb, $"Detected: {_osuInfoLine}", new Vector2(box.X + pad, box.Y + pad + titleF + subF * 2 + Sc(24, u)),
+                new Color(0x44, 0xEE, 0x88) * 0.9f, subF, 0.52f);
     }
 
     private void DrawAtlasXmlSection(SpriteBatch sb, int x, int y, int w, int h, float u, int sh, Color accent)
@@ -1457,8 +1656,12 @@ public class ArrowsMenu : IScreenOverlay
 
     // ── Properties Editor (FMM & Atlas XML) ──────────────────────────────────
 
-    private NoteStyleImporter.SkinOptions ActiveOptions
-        => _creatorTab == CreatorTab.AtlasXml ? _xmlOpts : _fmmOpts;
+    private NoteStyleImporter.SkinOptions ActiveOptions => _creatorTab switch
+    {
+        CreatorTab.AtlasXml => _xmlOpts,
+        CreatorTab.Osu => _osuOpts,
+        _ => _fmmOpts
+    };
 
     private float ResolveEffectiveNoteScale()
     {
@@ -1847,7 +2050,12 @@ public class ArrowsMenu : IScreenOverlay
         DrawText(sb, "LIVE PREVIEW", new Vector2(r.X + pad, r.Y + pad - 1), Color.White, hdrF, 0.58f);
 
         Color readyCol = ready ? new Color(0x44, 0xEE, 0x88) : new Color(0xFF, 0xBB, 0x44);
-        string readyText = ready ? "READY" : (_creatorTab == CreatorTab.AtlasXml ? "NEEDS PNG+XML" : "NEEDS note.png");
+        string readyText = ready ? "READY" : _creatorTab switch
+        {
+            CreatorTab.AtlasXml => "NEEDS PNG+XML",
+            CreatorTab.Fmm => "NEEDS note.png",
+            _ => "NEEDS .OSK"
+        };
         DrawBadgeRight(sb, r.Right - pad, r.Y + pad - 1, readyText, readyCol, Math.Max(11, hdrF - Sc(4, u)));
 
         int topY = r.Y + pad + hdrF + Sc(6, u);
@@ -1866,9 +2074,23 @@ public class ArrowsMenu : IScreenOverlay
         int lf = Math.Clamp((int)(sh * 0.018f), 11, Sc(15, u));
         int lineStep = Math.Max(lf + 2, (sumBox.Height - 10) / 3);
         string folderGuess = string.IsNullOrWhiteSpace(_skinName) ? "<auto>" : _skinName.Trim();
-        int missCount = (_creatorTab == CreatorTab.AtlasXml ? _xmlMissList : _fmmMissList).Count;
+        int missCount = _creatorTab switch
+        {
+            CreatorTab.AtlasXml => _xmlMissList.Count,
+            CreatorTab.Osu => _osuMissList.Count,
+            _ => _fmmMissList.Count
+        };
         DrawText(sb, $"Folder: {ShortName(folderGuess, 15)} | {missCount} SFX",
             new Vector2(sumBox.X + Sc(8, u), sumBox.Y + 4), Color.White * 0.9f, lf, 0.5f);
+
+        if (_creatorTab == CreatorTab.Osu)
+        {
+            DrawText(sb, string.IsNullOrEmpty(_osuSourceDisplay) ? "Source: none" : $"Source: {ShortName(_osuSourceDisplay, 22)}",
+                new Vector2(sumBox.X + Sc(8, u), sumBox.Y + 4 + lineStep), Color.White * 0.68f, lf, 0.48f);
+            DrawText(sb, string.IsNullOrEmpty(_osuInfoLine) ? "osu!mania 4K auto-scale" : ShortName(_osuInfoLine, 30),
+                new Vector2(sumBox.X + Sc(8, u), sumBox.Y + 4 + lineStep * 2), Color.White * 0.58f, lf, 0.48f);
+            return;
+        }
 
         float effNs = ResolveEffectiveNoteScale();
         float effRs = ResolveEffectiveStrumScale();
@@ -1957,7 +2179,16 @@ public class ArrowsMenu : IScreenOverlay
             float drawSz = strumPx * pulse;
             float alpha = opts.StrumAlpha;
 
-            if (isFmm)
+            if (_creatorTab == CreatorTab.Osu && _osuPreviewStyle != null)
+            {
+                var rfList = _osuPreviewStyle.ReceptorFrames[lane, lit ? 2 : 0];
+                AtlasFrame? rf = rfList != null && rfList.Count > 0 ? rfList[0] : null;
+                if (rf != null)
+                    DrawAtlasFrameFit(sb, rf, cx, receptorY, drawSz, Color.White);
+                else
+                    DrawArrowGhost(sb, cx, receptorY, drawSz * 0.72f, (lit ? PreviewLaneColors[lane] : Color.White * 0.35f));
+            }
+            else if (isFmm)
             {
                 Texture2D? tex = _fmmNote.Preview;
                 float rot = turns[lane] * MathHelper.PiOver2;
@@ -2010,7 +2241,19 @@ public class ArrowsMenu : IScreenOverlay
             float trailW = Math.Max(8f, notePx * 0.34f);
             float hAlpha = opts.HoldAlpha;
 
-            if (isFmm)
+            if (_creatorTab == CreatorTab.Osu && _osuPreviewStyle?.HoldTexture is Texture2D osuHold && !osuHold.IsDisposed)
+            {
+                int colW = Math.Max(1, osuHold.Width / 8);
+                int h = Math.Max(1, osuHold.Height);
+                var bodySrc = new Rectangle((n.Lane * 2) * colW, 0, colW, h);
+                var endSrc = new Rectangle((n.Lane * 2 + 1) * colW, 0, colW, h);
+                int capH = Math.Min((int)(trailW * 1.1f), (int)(botY - topY));
+                int stripH = Math.Max(2, (int)(botY - topY) - capH);
+                sb.Draw(osuHold, new Rectangle((int)(cx - trailW / 2f), (int)topY, (int)trailW, stripH), bodySrc, Color.White * 0.9f);
+                if (capH > 0)
+                    sb.Draw(osuHold, new Rectangle((int)(cx - trailW / 2f), (int)topY + stripH, (int)trailW, capH), endSrc, Color.White * 0.9f);
+            }
+            else if (isFmm)
             {
                 Color hc = laneColors[n.Lane] * hAlpha;
                 if (fmmShadow)
@@ -2061,7 +2304,22 @@ public class ArrowsMenu : IScreenOverlay
             float alpha = opts.NoteAlpha * edgeFade;
             float cx = canvas.X + lanePad + n.Lane * laneW + laneW / 2f;
 
-            if (isFmm)
+            if (_creatorTab == CreatorTab.Osu && _osuPreviewStyle != null)
+            {
+                AtlasFrame? mf = _osuPreviewStyle.GetNoteFrame(n.Lane, 0);
+                if (mf != null)
+                {
+                    Color tint = n.Kind == 1 ? negTint : (n.Kind == 2 ? posTint : Color.White);
+                    DrawAtlasFrameFit(sb, mf, cx, yPos, notePx, tint * edgeFade);
+                    if (n.Kind != 0)
+                        DrawSymbol(sb, n.Kind == 1 ? "X" : "O", cx, yPos, notePx, Color.White * edgeFade);
+                }
+                else
+                {
+                    DrawArrowGhost(sb, cx, yPos, notePx * 0.72f, PreviewLaneColors[n.Lane] * (0.75f * edgeFade));
+                }
+            }
+            else if (isFmm)
             {
                 Texture2D? tex = n.Kind switch
                 {

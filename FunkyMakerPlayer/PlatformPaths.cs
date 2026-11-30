@@ -781,7 +781,7 @@ public static class PlatformPaths
             var ofn = new OPENFILENAMEW
             {
                 lStructSize = Marshal.SizeOf<OPENFILENAMEW>(),
-                hwndOwner   = IntPtr.Zero,
+                hwndOwner   = GetWindowsOwnerHwnd(),
                 lpstrFilter = filter,
                 nFilterIndex = 1,
                 lpstrFile   = fileBuffer,
@@ -839,7 +839,7 @@ public static class PlatformPaths
     [ComImport, Guid("DC1C5A9C-E88A-4dde-A5A1-60F82A20AEF7")]
     private class FileOpenDialogCom { }
 
-    [ComImport, Guid("d57c7288-d4ad-4768-be02-9d969532d96e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    [ComImport, Guid("42f85136-db7e-439c-85f1-e4075d135fc8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IFileOpenDialogCom
     {
         [PreserveSig] int Show(IntPtr parent);
@@ -866,8 +866,6 @@ public static class PlatformPaths
         void SetClientGuid(ref Guid guid);
         void ClearClientData();
         void SetFilter(IntPtr pFilter);
-        void GetResults(out IntPtr ppenum);
-        void GetSelectedItems(out IntPtr ppsai);
     }
 
     [ComImport, Guid("43826d1e-e718-42ee-bc55-a1e261c37bfe"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -878,6 +876,19 @@ public static class PlatformPaths
         void GetDisplayName(uint sigdnName, [MarshalAs(UnmanagedType.LPWStr)] out string ppszName);
         void GetAttributes(uint sfgaoMask, out uint psfgaoAttribs);
         void Compare(IShellItemCom psi, uint hint, out int piOrder);
+    }
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+
+    private static IntPtr GetWindowsOwnerHwnd()
+    {
+        try
+        {
+            IntPtr h = System.Diagnostics.Process.GetCurrentProcess().MainWindowHandle;
+            return h != IntPtr.Zero ? h : GetForegroundWindow();
+        }
+        catch { return IntPtr.Zero; }
     }
 
     /// <summary>
@@ -903,7 +914,7 @@ public static class PlatformPaths
             if (!string.IsNullOrWhiteSpace(title))
                 dialog.SetTitle(title);
 
-            int hr = dialog.Show(IntPtr.Zero);
+            int hr = dialog.Show(GetWindowsOwnerHwnd());
             if (hr != 0) return null; // cancelled (0x800704C7) or error
             dialog.GetResult(out var item);
             try

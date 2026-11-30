@@ -98,9 +98,24 @@ public static class NoteStyleImporter
         public SkinOptions Options { get; set; } = SkinOptions.DefaultForAtlas();
     }
 
+    public sealed class OsuPreviewResult
+    {
+        public bool Success { get; init; }
+        public string? StagingDir { get; init; }
+        public NoteStyle? PreviewStyle { get; init; }
+        public string SuggestedName { get; init; } = "";
+        public string InfoLine { get; init; } = "";
+        public string Error { get; init; } = "";
+    }
+
     private static readonly HashSet<string> AllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".png", ".xml", ".json", ".ogg", ".wav", ".mp3"
+    };
+
+    private static readonly HashSet<string> OsuAllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ".png", ".jpg", ".ini", ".ogg", ".wav", ".mp3"
     };
 
     private static readonly Dictionary<string, string> FmmCanonicalNames = new(StringComparer.OrdinalIgnoreCase)
@@ -314,6 +329,16 @@ public static class NoteStyleImporter
         var existing = filePaths.Where(File.Exists).ToList();
         if (existing.Count == 0)
             return new ImportResult(false, null, NoteSystemKind.Atlas, "Selected files could not be read.");
+
+        // Single .osk skin archive: import directly via OsuLibrary.
+        if (existing.Count == 1 && Osu.OsuLibrary.IsSkinArchive(existing[0]))
+        {
+            var osuRes = Osu.OsuLibrary.Import(existing[0]);
+            if (!osuRes.Ok || string.IsNullOrEmpty(osuRes.Path))
+                return new ImportResult(false, null, NoteSystemKind.Atlas, osuRes.Message);
+            string installedName = Path.GetFileName(osuRes.Path);
+            return new ImportResult(true, installedName, NoteSystemKind.Atlas, $"Imported osu!mania skin '{installedName}'!");
+        }
 
         // Single archive (.zip / .rar): unpack safely and run the shared directory importer.
         if (existing.Count == 1 && IsArchivePath(existing[0]))
@@ -666,11 +691,161 @@ public static class NoteStyleImporter
         return cleaned.Length > 48 ? cleaned[..48].Trim() : cleaned;
     }
 
+    /// <summary>
+    /// Extracts an .osk / .zip osu!mania skin (or copies an osu! skin folder) to a temporary
+    /// preview directory and loads a live <see cref="NoteStyle"/> preview.
+    /// </summary>
+    public static OsuPreviewResult PrepareOsuPreview(string archiveOrFolder, GraphicsDevice gd)
+    {
+        if (string.IsNullOrWhiteSpace(archiveOrFolder))
+            return new OsuPreviewResult { Error = "No .osk file or folder selected." };
+
+        string staging = CreateTempDir("fmp_osk_prev_");
+        try
+        {
+            bool isDir = Directory.Exists(archiveOrFolder);
+            if (!isDir && !File.Exists(archiveOrFolder))
+            {
+                TryDeleteDir(staging);
+                return new OsuPreviewResult { Error = "Selected file does not exist." };
+            }
+
+            if (isDir)
+            {
+                CopyTreeWithExtensions(archiveOrFolder, staging, OsuAllowedExtensions, depth: 0);
+            }
+            else
+            {
+                ExtractArchiveWithExtensions(archiveOrFolder, staging, OsuAllowedExtensions);
+            }
+
+            // Unwrap single wrapper folder if skin.ini / mania-note* lives one level down
+            string skinRoot = staging;
+            if (!Osu.OsuManiaSkin.IsSkinFolder(skinRoot))
+            {
+                var subDirs = Directory.GetDirectories(staging)
+                    .Where(d => !string.Equals(Path.GetFileName(d), "__MACOSX", StringComparison.OrdinalIgnoreCase))
+                    .ToArray();
+                foreach (var sub in subDirs)
+                {
+                    if (Osu.OsuManiaSkin.IsSkinFolder(sub))
+                    {
+                        skinRoot = sub;
+                        break;
+                    }
+                }
+            }
+
+            if (!Osu.OsuManiaSkin.IsSkinFolder(skinRoot))
+            {
+                TryDeleteDir(staging);
+                return new OsuPreviewResult { Error = "No osu!mania skin assets (skin.ini / mania-note*) found." };
+            }
+
+            // Read skin.ini metadata for suggested name & summary
+            string suggested = isDir
+                ? Path.GetFileName(archiveOrFolder.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar))
+                : Path.GetFileNameWithoutExtension(archiveOrFolder);
+            string infoLine = "skin.ini: none (default 4K layout)";
+            string? iniPath = CaseInsensitivePaths.ResolveFile(skinRoot, "skin.ini");
+            if (iniPath != null)
+            {
+                var ini = Osu.OsuSkinIni.Parse(File.ReadAllText(iniPath));
+                if (!string.IsNullOrWhiteSpace(ini.Name))
+                    suggested = ini.Name;
+                infoLine = $"skin.ini v{ini.Version}" + (ini.Mania.ContainsKey(4) ? " | [Mania] 4K config" : " | default 4K");
+            }
+            if (!suggested.StartsWith("osu!", StringComparison.OrdinalIgnoreCase))
+                suggested = "osu! " + suggested;
+
+            var previewStyle = Osu.OsuManiaSkin.Load(skinRoot, gd);
+            if (previewStyle == null)
+            {
+                TryDeleteDir(staging);
+                return new OsuPreviewResult { Error = "Could not load 4K mania notes from this skin." };
+            }
+
+            // Flatten into staging root if unwrapped from a subfolder
+            if (!string.Equals(skinRoot, staging, StringComparison.OrdinalIgnoreCase))
+            {
+                string flat = CreateTempDir("fmp_osk_flat_");
+                CopyTreeWithExtensions(skinRoot, flat, OsuAllowedExtensions, depth: 0);
+                TryDeleteDir(staging);
+                staging = flat;
+            }
+
+            return new OsuPreviewResult
+            {
+                Success = true,
+                StagingDir = staging,
+                PreviewStyle = previewStyle,
+                SuggestedName = suggested,
+                InfoLine = infoLine,
+            };
+        }
+        catch (Exception ex)
+        {
+            TryDeleteDir(staging);
+            return new OsuPreviewResult { Error = $"Failed to read .osk skin: {ex.Message}" };
+        }
+    }
+
+    /// <summary>
+    /// Installs a prepared osu!mania skin folder into mods/notestyles/ with optional custom miss sounds.
+    /// Does NOT write skin.json so OsuManiaSkin.IsSkinFolder keeps recognizing it.
+    /// </summary>
+    public static ImportResult CreateOsuFromStaging(
+        string stagingDir,
+        string? skinName,
+        IReadOnlyList<string> missSounds,
+        GraphicsDevice gd)
+    {
+        if (string.IsNullOrWhiteSpace(stagingDir) || !Directory.Exists(stagingDir))
+            return new ImportResult(false, null, NoteSystemKind.Atlas, "No .osk skin or folder selected.");
+
+        if (!Osu.OsuManiaSkin.IsSkinFolder(stagingDir))
+            return new ImportResult(false, null, NoteSystemKind.Atlas, "Selected folder does not contain valid osu!mania notes.");
+
+        string stylesRoot = PlatformPaths.GetNoteStylesPath();
+        Directory.CreateDirectory(stylesRoot);
+
+        string preferred = !string.IsNullOrWhiteSpace(skinName) ? skinName.Trim() : "osu! Custom";
+        string folderName = PickUniqueStyleName(stylesRoot, preferred);
+        string destDir = Path.Combine(stylesRoot, folderName);
+
+        try
+        {
+            CopyTreeWithExtensions(stagingDir, destDir, OsuAllowedExtensions, depth: 0);
+            if (missSounds.Count > 0)
+                CopyMissAudios(missSounds, destDir);
+
+            var verify = Osu.OsuManiaSkin.Load(destDir, gd);
+            if (verify == null)
+            {
+                TryDeleteDir(destDir);
+                return new ImportResult(false, null, NoteSystemKind.Atlas, "Validation failed: could not load 4K notes from osu! skin.");
+            }
+
+            Console.WriteLine($"[NoteStyleImporter] Imported osu!mania skin '{folderName}'");
+            return new ImportResult(true, folderName, NoteSystemKind.Atlas, $"Imported osu!mania skin '{folderName}'!");
+        }
+        catch (Exception ex)
+        {
+            TryDeleteDir(destDir);
+            return new ImportResult(false, null, NoteSystemKind.Atlas, $"Failed to install osu! skin: {ex.Message}");
+        }
+    }
+
     private static void ExtractArchiveSafe(string archivePath, string outDir)
+        => ExtractArchiveWithExtensions(archivePath, outDir, AllowedExtensions);
+
+    private static void ExtractArchiveWithExtensions(string archivePath, string outDir, HashSet<string> allowed)
     {
         string rootFull = Path.GetFullPath(outDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)
                           + Path.DirectorySeparatorChar;
-        if (string.Equals(Path.GetExtension(archivePath), ".zip", StringComparison.OrdinalIgnoreCase))
+        string ext = Path.GetExtension(archivePath);
+        if (string.Equals(ext, ".zip", StringComparison.OrdinalIgnoreCase) ||
+            string.Equals(ext, ".osk", StringComparison.OrdinalIgnoreCase))
         {
             try
             {
@@ -681,7 +856,7 @@ public static class NoteStyleImporter
                     string rel = entry.FullName.Replace('\\', '/').TrimStart('/');
                     string destPath = Path.GetFullPath(Path.Combine(outDir, rel.Replace('/', Path.DirectorySeparatorChar)));
                     if (!destPath.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase)) continue;
-                    if (!AllowedExtensions.Contains(Path.GetExtension(destPath))) continue;
+                    if (!allowed.Contains(Path.GetExtension(destPath))) continue;
                     Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
                     entry.ExtractToFile(destPath, overwrite: true);
                 }
@@ -697,26 +872,29 @@ public static class NoteStyleImporter
             string rel = entry.Key.Replace('\\', '/').TrimStart('/');
             string destPath = Path.GetFullPath(Path.Combine(outDir, rel.Replace('/', Path.DirectorySeparatorChar)));
             if (!destPath.StartsWith(rootFull, StringComparison.OrdinalIgnoreCase)) continue;
-            if (!AllowedExtensions.Contains(Path.GetExtension(destPath))) continue;
+            if (!allowed.Contains(Path.GetExtension(destPath))) continue;
             Directory.CreateDirectory(Path.GetDirectoryName(destPath)!);
             entry.WriteToFile(destPath, new ExtractionOptions { Overwrite = true });
         }
     }
 
     private static void CopyAllowedTree(string srcDir, string dstDir, int depth)
+        => CopyTreeWithExtensions(srcDir, dstDir, AllowedExtensions, depth);
+
+    private static void CopyTreeWithExtensions(string srcDir, string dstDir, HashSet<string> allowed, int depth)
     {
         if (depth > 4) return;
         Directory.CreateDirectory(dstDir);
         foreach (var file in Directory.GetFiles(srcDir))
         {
-            if (!AllowedExtensions.Contains(Path.GetExtension(file))) continue;
+            if (!allowed.Contains(Path.GetExtension(file))) continue;
             File.Copy(file, Path.Combine(dstDir, Path.GetFileName(file)), overwrite: true);
         }
         foreach (var sub in Directory.GetDirectories(srcDir))
         {
             string name = Path.GetFileName(sub);
             if (string.Equals(name, "__MACOSX", StringComparison.OrdinalIgnoreCase)) continue;
-            CopyAllowedTree(sub, Path.Combine(dstDir, name), depth + 1);
+            CopyTreeWithExtensions(sub, Path.Combine(dstDir, name), allowed, depth + 1);
         }
     }
 

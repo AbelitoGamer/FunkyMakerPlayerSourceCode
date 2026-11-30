@@ -291,7 +291,53 @@ public class NoteSplashStyle
                 AddVariants(atlas, prefix, variants);
             if (variants.Count > 0) return variants;
         }
+
+        // Fallback for custom mod splash XMLs (e.g. "mad_note_blast0000..0006"):
+        // 1) try any prefix containing the lane's direction or color,
+        // 2) otherwise use all animation prefixes in the XML as shared variants for every lane.
+        var allNames = atlas.GetAllFrameNames();
+        if (allNames.Count > 0)
+        {
+            var prefixes = new List<string>();
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (string raw in allNames)
+            {
+                string p = StripFrameDigits(raw);
+                if (!string.IsNullOrEmpty(p) && seen.Add(p))
+                    prefixes.Add(p);
+            }
+
+            var laneMatched = new List<List<AtlasFrame>>();
+            foreach (string p in prefixes)
+            {
+                if (p.Contains(dir, StringComparison.OrdinalIgnoreCase) ||
+                    p.Contains(color, StringComparison.OrdinalIgnoreCase))
+                {
+                    var frames = atlas.GetFrames(p);
+                    if (frames.Count > 0) laneMatched.Add(frames);
+                }
+            }
+            if (laneMatched.Count > 0) return laneMatched;
+
+            var shared = new List<List<AtlasFrame>>();
+            foreach (string p in prefixes)
+            {
+                var frames = atlas.GetFrames(p);
+                if (frames.Count > 0) shared.Add(frames);
+            }
+            if (shared.Count > 0) return shared;
+        }
+
         return new List<List<AtlasFrame>>();
+    }
+
+    private static string StripFrameDigits(string frameName)
+    {
+        int end = frameName.Length;
+        while (end > 0 && char.IsDigit(frameName[end - 1]))
+            end--;
+        // Only strip trailing digits when they look like a frame counter (e.g. 0000..9999) or if the whole name has a stem
+        return end > 0 ? frameName[..end] : frameName;
     }
 
     /// <summary>
