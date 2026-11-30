@@ -20,29 +20,52 @@ public class NoteSplashStyle
     /// </summary>
     public List<AtlasFrame>?[] SplashFrames { get; } = new List<AtlasFrame>?[4];
 
+    /// <summary>
+    /// Every animation variant per lane (e.g. Psych "note splash purple 1" / "… 2", base FNF
+    /// "note impact 1 purple" / "note impact 2 purple"). One is picked at random per hit.
+    /// Variant 0 is the same list as <see cref="SplashFrames"/>.
+    /// </summary>
+    public List<List<AtlasFrame>>[] Variants { get; } =
+        { new(), new(), new(), new() };
+
+    /// <summary>Number of animation variants a lane has (0 when it has no frames).</summary>
+    public int VariantCount(int lane) => Variants[lane].Count;
+
+    /// <summary>Random variant index for a new splash on <paramref name="lane"/>.</summary>
+    public int PickVariant(int lane) => VariantCount(lane) > 1 ? Random.Shared.Next(VariantCount(lane)) : 0;
+
+    private List<AtlasFrame>? FramesFor(int lane, int variant)
+    {
+        var v = Variants[lane];
+        if (v.Count == 0) return SplashFrames[lane];
+        return v[Math.Clamp(variant, 0, v.Count - 1)];
+    }
+
     /// <summary>Animation FPS for splash effect. Default: 24 FPS.</summary>
     public float AnimationFps { get; set; } = 24f;
 
-    /// <summary>How long the splash shows: its longest lane's frame count / fps.
+    /// <summary>How long the splash shows: its longest lane's (variant's) frame count / fps.
     /// (splash.json "duration" is no longer used; the animation plays at "fps".)</summary>
     public float Duration
     {
         get
         {
             float longest = 0f;
-            for (int lane = 0; lane < 4; lane++) longest = Math.Max(longest, Length(lane));
+            for (int lane = 0; lane < 4; lane++)
+                for (int v = 0; v < Math.Max(1, VariantCount(lane)); v++)
+                    longest = Math.Max(longest, Length(lane, v));
             return longest > 0f ? longest : 0.3f;
         }
     }
 
-    /// <summary>Length of one lane's animation in seconds (0 when the lane has no frames).</summary>
-    public float Length(int lane) =>
-        SplashFrames[lane] is { Count: > 0 } f ? f.Count / Math.Max(1f, AnimationFps) : 0f;
+    /// <summary>Length of one lane's animation variant in seconds (0 when it has no frames).</summary>
+    public float Length(int lane, int variant = 0) =>
+        FramesFor(lane, variant) is { Count: > 0 } f ? f.Count / Math.Max(1f, AnimationFps) : 0f;
 
     /// <summary>Frame to show <paramref name="elapsed"/> seconds after the hit; null once the animation is over.</summary>
-    public AtlasFrame? FrameAt(int lane, float elapsed)
+    public AtlasFrame? FrameAt(int lane, float elapsed, int variant = 0)
     {
-        if (SplashFrames[lane] is not { Count: > 0 } frames || elapsed < 0f) return null;
+        if (FramesFor(lane, variant) is not { Count: > 0 } frames || elapsed < 0f) return null;
         int index = (int)(elapsed * AnimationFps);
         return index < frames.Count ? frames[index] : null;
     }
@@ -61,10 +84,10 @@ public class NoteSplashStyle
         LaneColors != null ? LaneColors[lane & 3] : ColorizeByLane ? laneColor : Color.White;
 
     /// <summary>Opacity <paramref name="elapsed"/> seconds in (alpha, faded when "fade" is on).</summary>
-    public float AlphaAt(int lane, float elapsed)
+    public float AlphaAt(int lane, float elapsed, int variant = 0)
     {
         if (!Fade) return Alpha;
-        float len = Length(lane);
+        float len = Length(lane, variant);
         return len > 0f ? Alpha * Math.Clamp(1f - elapsed / len, 0f, 1f) : Alpha;
     }
 
@@ -164,44 +187,9 @@ public class NoteSplashStyle
             // Alternative: "X splash" or color-based "purple splash", "blue splash", etc.
             for (int lane = 0; lane < 4; lane++)
             {
-                string dir = Directions[lane];
-                string color = ColorNames[lane];
-
-                // Try multiple naming conventions
-                List<AtlasFrame>? frames = null;
-
-                // Standard FNF: "note<Direction> splash"
-                frames = atlas.GetFrames("note" + dir + " splash");
-                if (frames.Count == 0)
-                    frames = atlas.GetFrames("note" + dir + "Splash");
-                
-                // Compact: "<Direction> splash"
-                if (frames.Count == 0)
-                    frames = atlas.GetFrames(dir + " splash");
-                if (frames.Count == 0)
-                    frames = atlas.GetFrames(dir + "Splash");
-                
-                // Color-based: "purple splash", "blue splash", etc.
-                if (frames.Count == 0)
-                    frames = atlas.GetFrames(color + " splash");
-                if (frames.Count == 0)
-                    frames = atlas.GetFrames(color + "Splash");
-
-                // FNF Base format: "note impact 1 purple", "note impact 2 blue", etc.
-                if (frames.Count == 0)
-                    frames = atlas.GetFrames("note impact 1 " + color);
-                if (frames.Count == 0)
-                    frames = atlas.GetFrames("note impact 2 " + color);
-                if (frames.Count == 0)
-                    frames = atlas.GetFrames("note impact 1  " + color);  // Double space variant
-                if (frames.Count == 0)
-                    frames = atlas.GetFrames("note impact 2  " + color);  // Double space variant
-
-                // Generic fallback: "splash" (shared for all lanes)
-                if (frames.Count == 0)
-                    frames = atlas.GetFrames("splash");
-
-                style.SplashFrames[lane] = frames.Count > 0 ? frames : null;
+                var variants = LoadLaneVariants(atlas, Directions[lane], ColorNames[lane]);
+                style.Variants[lane].AddRange(variants);
+                style.SplashFrames[lane] = variants.Count > 0 ? variants[0] : null;
             }
 
             // ── Optional splash.json — per-splash configuration ───────────────
@@ -270,6 +258,60 @@ public class NoteSplashStyle
             Console.Error.WriteLine($"[NoteSplashStyle] Failed to load from {folderPath}: {ex.Message}");
             return null;
         }
+    }
+
+    /// <summary>
+    /// Finds a lane's splash animations. Naming conventions are tried in order; the first that has
+    /// frames wins, and every variant of it is returned (one is picked at random per hit).
+    /// Within a convention, numbered variants ("&lt;name&gt; 1", "&lt;name&gt; 2", …) are split apart
+    /// instead of being played back to back.
+    /// </summary>
+    private static List<List<AtlasFrame>> LoadLaneVariants(TextureAtlas atlas, string dir, string color)
+    {
+        string[][] conventions =
+        {
+            new[] { "note" + dir + " splash" },          // Standard FNF
+            new[] { "note" + dir + "Splash" },
+            new[] { dir + " splash" },                   // Compact
+            new[] { dir + "Splash" },
+            new[] { color + " splash" },                 // Color-based
+            new[] { color + "Splash" },
+            // FNF base: "note impact 1 purple" / "note impact 2 purple" (+ double-space spellings)
+            new[] { "note impact 1 " + color, "note impact 2 " + color,
+                    "note impact 1  " + color, "note impact 2  " + color },
+            new[] { "note splash " + color },            // Psych: "note splash purple 1" / "… 2" or unnumbered
+            new[] { "note splash " + dir },
+            new[] { "splash" },                          // Generic, shared by all lanes
+        };
+
+        foreach (var prefixes in conventions)
+        {
+            var variants = new List<List<AtlasFrame>>();
+            foreach (var prefix in prefixes)
+                AddVariants(atlas, prefix, variants);
+            if (variants.Count > 0) return variants;
+        }
+        return new List<List<AtlasFrame>>();
+    }
+
+    /// <summary>
+    /// Adds the animations under <paramref name="prefix"/>: "&lt;prefix&gt; 1", "&lt;prefix&gt; 2", … as
+    /// separate variants when the atlas numbers them, else the whole prefix as one.
+    /// </summary>
+    private static void AddVariants(TextureAtlas atlas, string prefix, List<List<AtlasFrame>> into)
+    {
+        bool numbered = false;
+        for (int n = 1; n <= 9; n++)
+        {
+            var frames = atlas.GetFrames(prefix + " " + n);
+            if (frames.Count == 0) continue;
+            into.Add(frames);
+            numbered = true;
+        }
+        if (numbered) return;
+
+        var all = atlas.GetFrames(prefix);
+        if (all.Count > 0) into.Add(all);
     }
 
     /// <summary>

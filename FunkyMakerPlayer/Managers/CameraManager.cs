@@ -44,14 +44,14 @@ public class CameraManager
     /// <summary>
     /// Resets camera state (called when loading new level or restarting).
     /// </summary>
-    public void Reset()
+    public void Reset(bool quiet = false)
     {
         _camZoom = 1.0f;
         _lastBeat = -1;
         _camScaleOverride = 0f;
         _lastCameraMatrix = Matrix.Identity;
-        
-        Console.WriteLine("[CameraManager] Reset");
+
+        if (!quiet) Console.WriteLine("[CameraManager] Reset");
     }
 
     // ── Beat-Synced Zoom ──────────────────────────────────────────────────────

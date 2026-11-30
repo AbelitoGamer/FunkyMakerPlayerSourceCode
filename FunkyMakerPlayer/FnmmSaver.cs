@@ -4,13 +4,17 @@ using System.IO;
 using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace FunkyMakerPlayer;
 
 /// <summary>
 /// Saves FnmmLevel back to .FNMM (ZIP) format.
-/// Preserves ALL properties from original level — compatible with FnmmLoader.
+/// Preserves ALL properties from original level — compatible with FnmmLoader and Funky Maker:
+///  • JSON properties the model does not know come back from each model's <c>Extra</c> dictionary;
+///  • numbers the editor did not change are written with the double precision they were loaded
+///    with (the model stores float), using <see cref="FnmmLevel.SourceJson"/>.
 /// </summary>
 public static class FnmmSaver
 {
@@ -40,7 +44,7 @@ public static class FnmmSaver
             }
 
             Console.WriteLine($"[FnmmSaver] Saving level to: {outputPath}");
-            
+
             // Create temp file, then replace atomically
             string tempPath = outputPath + ".tmp";
             try
@@ -51,19 +55,21 @@ public static class FnmmSaver
                     // 1. meta.json (optional)
                     if (!string.IsNullOrEmpty(level.Meta.Name) ||
                         !string.IsNullOrEmpty(level.Meta.UUID) ||
-                        !string.IsNullOrEmpty(level.Meta.Version))
+                        !string.IsNullOrEmpty(level.Meta.Version) ||
+                        level.Meta.Extra is { Count: > 0 } ||
+                        level.SourceJson.ContainsKey("meta.json"))
                     {
-                        WriteJsonEntry(zip, "meta.json", level.Meta);
+                        WriteJsonEntry(zip, level, "meta.json", level.Meta);
                     }
 
                     // 2. data.json (required)
-                    WriteJsonEntry(zip, "data.json", SerializeData(level.Data));
+                    WriteJsonEntry(zip, level, "data.json", SerializeData(level.Data));
 
                     // 3. scene.json
-                    WriteJsonEntry(zip, "scene.json", SerializeScene(level.Scene));
+                    WriteJsonEntry(zip, level, "scene.json", SerializeScene(level.Scene));
 
                     // 4. events.json
-                    WriteJsonEntry(zip, "events.json", level.Events);
+                    WriteJsonEntry(zip, level, "events.json", level.Events);
 
                     // 5. music.ogg
                     if (level.MusicData != null && level.MusicData.Length > 0)
@@ -85,7 +91,7 @@ public static class FnmmSaver
                         var (def, frames) = spriteKvp.Value;
 
                         // sprites/SpriteName/sprite.json
-                        WriteJsonEntry(zip, $"sprites/{spriteName}/sprite.json", def);
+                        WriteJsonEntry(zip, level, $"sprites/{spriteName}/sprite.json", def);
 
                         // sprites/SpriteName/0.png, 1.png, 2.png, ...
                         for (int i = 0; i < frames.Count; i++)
@@ -106,7 +112,7 @@ public static class FnmmSaver
                 try { if (File.Exists(tempPath)) File.Delete(tempPath); } catch { }
                 throw;
             }
-            
+
             Console.WriteLine($"[FnmmSaver] ✅ Saved successfully");
         }
         catch (Exception ex)
@@ -115,25 +121,28 @@ public static class FnmmSaver
             throw;
         }
     }
-    
+
     // ── Custom serialization to preserve exact format ──────────────────────
-    
+
     /// <summary>
-    /// Serialize FnmmData, preserving "strumlines" key (not "strumLines").
+    /// Serialize FnmmData with the "strumLines" key exactly as Funky Maker writes it.
     /// </summary>
     private static object SerializeData(FnmmData data)
     {
-        // Create anonymous object to control exact JSON structure
-        return new
+        var d = new Dictionary<string, object?>
         {
-            bpm = data.Bpm,
-            version = data.Version,
-            npb = data.Npb,
-            speed = data.Speed,
-            strumlines = data.Strumlines, // Use lowercase "strumlines" consistently
+            ["bpm"] = data.Bpm,
+            ["version"] = data.Version,
+            ["npb"] = data.Npb,
+            ["speed"] = data.Speed,
+            // Must be camelCase: Funky Maker (GameMaker) reads data.strumLines case-sensitively and
+            // crashes on load when it finds "strumlines". Our loader accepts either spelling.
+            ["strumLines"] = data.Strumlines,
         };
+        AddExtra(d, data.Extra);
+        return d;
     }
-    
+
     /// <summary>
     /// Serialize FnmmScene, handling both V2 (legacy) and V3 (nested) camera formats.
     /// </summary>
@@ -143,40 +152,38 @@ public static class FnmmSaver
         var serializedCameras = new List<object>();
         foreach (var cam in scene.Cameras)
         {
+            var camData = new Dictionary<string, object?>();
             if (cam.UsesNestedPositionFormat)
             {
                 // V3 format: {position: {x, y}, scale}
-                serializedCameras.Add(new
-                {
-                    position = new { x = cam.X, y = cam.Y },
-                    scale = cam.Scale
-                });
+                var pos = new Dictionary<string, object?> { ["x"] = cam.X, ["y"] = cam.Y };
+                AddExtra(pos, cam.NestedPosition?.Extra);
+                camData["position"] = pos;
             }
             else
             {
                 // V2 format: {x, y, scale}
-                serializedCameras.Add(new
-                {
-                    x = cam.X,
-                    y = cam.Y,
-                    scale = cam.Scale
-                });
+                camData["x"] = cam.X;
+                camData["y"] = cam.Y;
             }
+            camData["scale"] = cam.Scale;
+            AddExtra(camData, cam.Extra);
+            serializedCameras.Add(camData);
         }
-        
+
         // Serialize objects with all properties preserved
         var serializedObjects = new List<object>();
         foreach (var obj in scene.Objects)
         {
             var objData = new Dictionary<string, object?>();
-            
+
             // Add all properties, preserving both V2 and V3 formats
             objData["spr"] = obj.Spr;
             objData["visible"] = obj.Visible;
             objData["fixed"] = obj.Fixed;
             objData["strumLine"] = obj.StrumLine;
             objData["camera"] = obj.Camera;
-            
+
             // V2 format properties
             if (obj.Transform == null)
             {
@@ -187,7 +194,7 @@ public static class FnmmSaver
                     objData["scale"] = obj.Scale;
                 }
             }
-            
+
             // V3 format properties
             if (obj.Transform != null)
             {
@@ -201,36 +208,165 @@ public static class FnmmSaver
             {
                 objData["opacity"] = obj.Opacity;
             }
-            
+
             // Optional animation
             if (obj.Anim != null)
             {
                 objData["anim"] = obj.Anim;
             }
-            
+
+            AddExtra(objData, obj.Extra);
             serializedObjects.Add(objData);
         }
-        
-        return new
+
+        var sceneData = new Dictionary<string, object?>
         {
-            objects = serializedObjects,
-            cameras = serializedCameras,
-            icons = scene.Icons,
-            landscape = scene.Landscape
+            ["objects"] = serializedObjects,
+            ["cameras"] = serializedCameras,
+            ["icons"] = scene.Icons,
+            ["landscape"] = scene.Landscape,
         };
+        AddExtra(sceneData, scene.Extra);
+        return sceneData;
     }
-    
-    // ── ZIP helper methods ──────────────────────────────────────────────────
-    
-    private static void WriteJsonEntry(ZipArchive zip, string entryName, object data)
+
+    /// <summary>Appends properties the model did not know (never overriding one written above).</summary>
+    private static void AddExtra(Dictionary<string, object?> target, Dictionary<string, JsonElement>? extra)
     {
+        if (extra == null) return;
+        foreach (var (key, value) in extra)
+            target.TryAdd(key, value);
+    }
+
+    // ── Number precision ────────────────────────────────────────────────────
+
+    /// <summary>
+    /// The model stores numbers as float, so 13.363636363636363 would be written back as 13.363636.
+    /// For every number in <paramref name="fresh"/> whose float value equals a number the source
+    /// file had under the same property name, write the source's double instead. Matching by
+    /// (property name, float value) rather than by position keeps it working after the editor
+    /// inserts or deletes notes/events; any double that rounds to the same float is the value the
+    /// game actually uses, so an edited number is never replaced by a different one.
+    /// </summary>
+    private static void RestorePrecision(JsonNode fresh, string sourceJson)
+    {
+        JsonNode? source;
+        try { source = JsonNode.Parse(sourceJson); }
+        catch { return; }
+        if (source == null) return;
+
+        var originals = new Dictionary<(string key, float value), double>();
+        CollectNumbers(source, "", originals);
+        if (originals.Count > 0)
+            ReplaceNumbers(fresh, source, "", originals);
+    }
+
+    /// <summary>
+    /// The original double for a fresh number: the one at the same position in the source when it
+    /// rounds to the same float (exact even when several originals share a float), else any source
+    /// number under the same property name with that float (positions shift after edits).
+    /// </summary>
+    private static bool TryOriginal(double fresh, JsonNode? sameSpot, string key,
+        Dictionary<(string, float), double> map, out double orig)
+    {
+        if (TryGetNumber(sameSpot, out orig) && (float)orig == (float)fresh)
+            return true;
+        return map.TryGetValue((key, (float)fresh), out orig);
+    }
+
+    private static bool TryGetNumber(JsonNode? node, out double value)
+    {
+        value = 0;
+        return node is JsonValue v && v.GetValueKind() == JsonValueKind.Number && v.TryGetValue(out value);
+    }
+
+    private static void CollectNumbers(JsonNode node, string key, Dictionary<(string, float), double> map)
+    {
+        switch (node)
+        {
+            case JsonObject o:
+                foreach (var (k, child) in o)
+                    if (child != null) CollectNumbers(child, k, map);
+                break;
+            case JsonArray a:
+                foreach (var child in a)
+                    if (child != null) CollectNumbers(child, key, map);
+                break;
+            default:
+                if (TryGetNumber(node, out double d))
+                    map.TryAdd((key, (float)d), d);
+                break;
+        }
+    }
+
+    /// <summary>Property lookup that falls back to any casing (source has "strumlines", we write "strumLines").</summary>
+    private static JsonNode? FindProperty(JsonObject? obj, string key)
+    {
+        if (obj == null) return null;
+        if (obj.TryGetPropertyValue(key, out var exact)) return exact;
+        foreach (var (k, v) in obj)
+            if (string.Equals(k, key, StringComparison.OrdinalIgnoreCase)) return v;
+        return null;
+    }
+
+    /// <param name="src">The node at the same position in the source file (null if none).</param>
+    private static void ReplaceNumbers(JsonNode node, JsonNode? src, string key, Dictionary<(string, float), double> map)
+    {
+        switch (node)
+        {
+            case JsonObject o:
+                var srcObj = src as JsonObject;
+                foreach (var k in new List<string>(((IDictionary<string, JsonNode?>)o).Keys))
+                {
+                    var child = o[k];
+                    JsonNode? srcChild = FindProperty(srcObj, k);
+                    if (TryGetNumber(child, out double d))
+                    {
+                        if (TryOriginal(d, srcChild, k, map, out double orig) && orig != d)
+                            o[k] = JsonValue.Create(orig);
+                    }
+                    else if (child != null) ReplaceNumbers(child, srcChild, k, map);
+                }
+                break;
+            case JsonArray a:
+                var srcArr = src as JsonArray;
+                for (int i = 0; i < a.Count; i++)
+                {
+                    var child = a[i];
+                    JsonNode? srcChild = srcArr != null && i < srcArr.Count ? srcArr[i] : null;
+                    if (TryGetNumber(child, out double d))
+                    {
+                        if (TryOriginal(d, srcChild, key, map, out double orig) && orig != d)
+                            a[i] = JsonValue.Create(orig);
+                    }
+                    else if (child != null) ReplaceNumbers(child, srcChild, key, map);
+                }
+                break;
+        }
+    }
+
+    // ── ZIP helper methods ──────────────────────────────────────────────────
+
+    private static void WriteJsonEntry(ZipArchive zip, FnmmLevel level, string entryName, object data)
+    {
+        string json = JsonSerializer.Serialize(data, _json);
+        if (level.SourceJson.TryGetValue(entryName, out var source))
+        {
+            var node = JsonNode.Parse(json);
+            if (node != null)
+            {
+                RestorePrecision(node, source);
+                json = node.ToJsonString(_json);
+            }
+        }
+
         var entry = zip.CreateEntry(entryName, CompressionLevel.Optimal);
         using var stream = entry.Open();
-        using var writer = new StreamWriter(stream, Encoding.UTF8);
-        string json = JsonSerializer.Serialize(data, _json);
+        // No BOM: Funky Maker never writes one, so keep the JSON byte-compatible with its own files.
+        using var writer = new StreamWriter(stream, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
         writer.Write(json);
     }
-    
+
     private static void WriteBinaryEntry(ZipArchive zip, string entryName, byte[] data)
     {
         var entry = zip.CreateEntry(entryName, CompressionLevel.Optimal);

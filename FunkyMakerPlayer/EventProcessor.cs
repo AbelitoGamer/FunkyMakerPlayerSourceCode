@@ -433,6 +433,12 @@ public class EventProcessor
 
     public CameraState       Camera        { get; } = new();
     public List<ScreenFlash> ActiveFlashes { get; } = new();
+
+    /// <summary>
+    /// No console logging (set by the Arrow Camera Editor preview, which replays seconds of events and
+    /// action packs on every seek: thousands of log lines per second stall a Debug console).
+    /// </summary>
+    public bool Quiet { get; set; }
     public bool              HasCameraEvents => _hasCameraEvents;
 
     // ══════════════════════════════════════════════════════════════════════════
@@ -564,7 +570,7 @@ public class EventProcessor
             float baseScale = GetCameraScale(cams[camIdx]);
             _autoCamTargetScale = baseScale;
             
-            Console.WriteLine($"[AutoCamera] Strumline {strumlineIndex} → Camera {camIdx} (from object.Camera={best.Camera}) pos=({_autoCamTargetX:F1}, {_autoCamTargetY:F1}) scale={_autoCamTargetScale:F3} [cooldown active]");
+            if (!Quiet) Console.WriteLine($"[AutoCamera] Strumline {strumlineIndex} → Camera {camIdx} (from object.Camera={best.Camera}) pos=({_autoCamTargetX:F1}, {_autoCamTargetY:F1}) scale={_autoCamTargetScale:F3} [cooldown active]");
         }
         else
         {
@@ -583,7 +589,7 @@ public class EventProcessor
                 float baseScale = GetCameraScale(cams[camIdx]);
                 _autoCamTargetScale = baseScale;
                 
-                Console.WriteLine($"[AutoCamera] Strumline {strumlineIndex} → Camera {camIdx} (FNF convention fallback) pos=({_autoCamTargetX:F1}, {_autoCamTargetY:F1}) scale={_autoCamTargetScale:F3} [cooldown active]");
+                if (!Quiet) Console.WriteLine($"[AutoCamera] Strumline {strumlineIndex} → Camera {camIdx} (FNF convention fallback) pos=({_autoCamTargetX:F1}, {_autoCamTargetY:F1}) scale={_autoCamTargetScale:F3} [cooldown active]");
             }
             else
             {
@@ -593,7 +599,7 @@ public class EventProcessor
                 float baseScale = cams.Count > 0 ? GetCameraScale(cams[0]) : 0.75f;
                 _autoCamTargetScale = baseScale;
                 
-                Console.WriteLine($"[AutoCamera] Strumline {strumlineIndex} → FALLBACK to character pos=({_autoCamTargetX:F1}, {_autoCamTargetY:F1}) scale={_autoCamTargetScale:F3} [cooldown active]");
+                if (!Quiet) Console.WriteLine($"[AutoCamera] Strumline {strumlineIndex} → FALLBACK to character pos=({_autoCamTargetX:F1}, {_autoCamTargetY:F1}) scale={_autoCamTargetScale:F3} [cooldown active]");
             }
         }
     }
@@ -638,14 +644,14 @@ public class EventProcessor
         _level.Events.Events.Sort((a, b) => a.Time.CompareTo(b.Time));
 
         // Log ActionPacks count
-        Console.WriteLine($"[EventProcessor] Loaded {level.Events.ActionPacks.Count} ActionPacks");
+        if (!Quiet) Console.WriteLine($"[EventProcessor] Loaded {level.Events.ActionPacks.Count} ActionPacks");
 
         var cams = level.Scene.Cameras;
-        Console.WriteLine($"[EventProcessor] Level has {cams.Count} camera(s) defined in scene.json");
+        if (!Quiet) Console.WriteLine($"[EventProcessor] Level has {cams.Count} camera(s) defined in scene.json");
         
         // Check if this level has any CameraSet events (for logging purposes only)
         int cameraSetCount = level.Events.Events.Count(ev => ev.Actions.Any(a => a.Type == "CameraSet"));
-        Console.WriteLine($"[EventProcessor] Found {cameraSetCount} CameraSet events in level");
+        if (!Quiet) Console.WriteLine($"[EventProcessor] Found {cameraSetCount} CameraSet events in level");
 
         // CAMERA AUTO LOGIC:
         // - Start with auto-camera ENABLED by default (if 2+ cameras exist)
@@ -667,15 +673,15 @@ public class EventProcessor
         bool hasLegacyCamera = cams.Any(c => !c.UsesNestedPositionFormat && c.Scale < 0.6f);
         if (hasLegacyCamera)
         {
-            Console.WriteLine($"[EventProcessor] Detected legacy camera format (flat {{x, y, scale}} with scale < 0.6)");
-            Console.WriteLine($"[EventProcessor] Applying compatibility transform: scale → 1/scale for legacy cameras");
+            if (!Quiet) Console.WriteLine($"[EventProcessor] Detected legacy camera format (flat {{x, y, scale}} with scale < 0.6)");
+            if (!Quiet) Console.WriteLine($"[EventProcessor] Applying compatibility transform: scale → 1/scale for legacy cameras");
             foreach (var cam in cams.Where(c => !c.UsesNestedPositionFormat && c.Scale < 0.6f))
             {
                 float oldScale = cam.Scale;
                 float newScale = 1.0f / Math.Max(0.1f, oldScale);
                 newScale = Math.Min(newScale, 1.0f);
                 cam.Scale = newScale;
-                Console.WriteLine($"[EventProcessor] Camera scale adjusted: {oldScale:F3} → {newScale:F3} (clamped to max 1.0)");
+                if (!Quiet) Console.WriteLine($"[EventProcessor] Camera scale adjusted: {oldScale:F3} → {newScale:F3} (clamped to max 1.0)");
             }
         }
         */
@@ -684,7 +690,7 @@ public class EventProcessor
         foreach (var cam in cams)
         {
             string format = cam.UsesNestedPositionFormat ? "nested" : "legacy";
-            Console.WriteLine($"[EventProcessor] Camera at ({cam.X}, {cam.Y}) scale={cam.Scale:F3} format={format}");
+            if (!Quiet) Console.WriteLine($"[EventProcessor] Camera at ({cam.X}, {cam.Y}) scale={cam.Scale:F3} format={format}");
         }
 
         // Always start with cams[1] (player camera) as default if available, otherwise cams[0].
@@ -710,13 +716,13 @@ public class EventProcessor
         if (cams.Count < 2)
         {
             _hasCameraEvents = true;  // Disable auto-camera for single-camera levels
-            Console.WriteLine($"[EventProcessor] Single camera detected: Auto-camera disabled");
+            if (!Quiet) Console.WriteLine($"[EventProcessor] Single camera detected: Auto-camera disabled");
         }
         else
         {
             // Auto-camera enabled by default for multi-camera levels
             _hasCameraEvents = false;
-            Console.WriteLine($"[EventProcessor] Auto-camera enabled by default ({cams.Count} cameras available)");
+            if (!Quiet) Console.WriteLine($"[EventProcessor] Auto-camera enabled by default ({cams.Count} cameras available)");
         }
     }
 
@@ -916,7 +922,7 @@ public class EventProcessor
             _autoCamTargetY     = (float)cam.Y;
             _autoCamTargetScale = clampedScale;
             
-            Console.WriteLine($"[SeekTo] Reset camera to cam[{defaultCam}]: pos=({cam.X:F1},{cam.Y:F1}) scale={clampedScale:F3} BaseScale={clampedScale:F3}");
+            if (!Quiet) Console.WriteLine($"[SeekTo] Reset camera to cam[{defaultCam}]: pos=({cam.X:F1},{cam.Y:F1}) scale={clampedScale:F3} BaseScale={clampedScale:F3}");
         }
         
         // Reset all objects to initial state before replaying events
@@ -1001,7 +1007,7 @@ public class EventProcessor
             if (!KnownTypes.Contains(action.Type) && !string.IsNullOrEmpty(action.Type))
             {
                 if (_unknownTypes.Add(action.Type))  // Add returns true only on first insertion
-                    Console.WriteLine($"[Event] UNKNOWN type: \"{action.Type}\" — props: {System.Text.Json.JsonSerializer.Serialize(action.Props)}");
+                    if (!Quiet) Console.WriteLine($"[Event] UNKNOWN type: \"{action.Type}\" — props: {System.Text.Json.JsonSerializer.Serialize(action.Props)}");
             }
 
             switch (action.Type)
@@ -1102,7 +1108,7 @@ public class EventProcessor
                         // This allows notes to override idle animations normally
                         bool setByEvent = (anim != 0);
                         
-                        Console.WriteLine($"[ObjectAnimationSet] t={_currentSongTime:F2} Obj {objIdx} ({objs[objIdx].Spr}) → anim={anim} (setByEvent={setByEvent})");
+                        if (!Quiet) Console.WriteLine($"[ObjectAnimationSet] t={_currentSongTime:F2} Obj {objIdx} ({objs[objIdx].Spr}) → anim={anim} (setByEvent={setByEvent})");
                         
                         // Pass setByEvent based on whether it's an idle animation. Notes of this
                         // moment leave it alone, later notes interrupt it (BlocksNoteAt).
@@ -1119,7 +1125,7 @@ public class EventProcessor
                         if (_objAnimators[objIdx] != null)
                         {
                             _objAnimators[objIdx]!.Visible = vis;
-                            Console.WriteLine($"[ObjectVisibilitySet] t={_currentSongTime:F2} Obj {objIdx} ({objs[objIdx]!.Spr}) → visible={vis}");
+                            if (!Quiet) Console.WriteLine($"[ObjectVisibilitySet] t={_currentSongTime:F2} Obj {objIdx} ({objs[objIdx]!.Spr}) → visible={vis}");
                         }
                     }
                     break;
@@ -1146,7 +1152,7 @@ public class EventProcessor
                             _opacityTween[objIdx].Duration = 0f;
                             if (_objAnimators[objIdx] != null)
                                 _objAnimators[objIdx]!.Opacity = targetOpacity;
-                            Console.WriteLine($"[ObjectOpacitySet] t={eventTime:F2} Obj {objIdx} ({objName}) ␦ opacity={targetOpacity:F2} (instant)");
+                            if (!Quiet) Console.WriteLine($"[ObjectOpacitySet] t={eventTime:F2} Obj {objIdx} ({objName}) ␦ opacity={targetOpacity:F2} (instant)");
                         }
                         else
                         {
@@ -1160,7 +1166,7 @@ public class EventProcessor
                             tween.DurationBeats = durationOriginal;
                             
                             string timeMode = !isSeconds ? "beats" : "seconds";
-                            Console.WriteLine($"[ObjectOpacitySet] t={eventTime:F2} Obj {objIdx} ({objName}) ␦ opacity {_objOpacity[objIdx]:F2}→{targetOpacity:F2} dur={duration:F2}s ({durationOriginal:F2}{(isSeconds ? "s" : "b")}) [mode={timeMode}]");
+                            if (!Quiet) Console.WriteLine($"[ObjectOpacitySet] t={eventTime:F2} Obj {objIdx} ({objName}) ␦ opacity {_objOpacity[objIdx]:F2}→{targetOpacity:F2} dur={duration:F2}s ({durationOriginal:F2}{(isSeconds ? "s" : "b")}) [mode={timeMode}]");
                         }
                     }
                     break;
@@ -1238,7 +1244,7 @@ public class EventProcessor
                                 newAnimator.SetAnimation(safeAnim, setByEvent: wasSetByEvent, eventTime: eventLockTime);
                                 newAnimator.HoldUntil = holdUntil;
 
-                                Console.WriteLine($"[ObjectSpriteSet] t={_currentSongTime:F2} Obj {objIdx} ({objs[objIdx]!.Spr}) → preserved anim={safeAnim} IsSetByEvent={wasSetByEvent} IsFixed={isFixed}");
+                                if (!Quiet) Console.WriteLine($"[ObjectSpriteSet] t={_currentSongTime:F2} Obj {objIdx} ({objs[objIdx]!.Spr}) → preserved anim={safeAnim} IsSetByEvent={wasSetByEvent} IsFixed={isFixed}");
                             }
                         }
                     }
@@ -1351,7 +1357,7 @@ public class EventProcessor
                                 
                                 string objName = obj.Spr ?? objIdx.ToString();
                                 string timeMode = !obj.Fixed && !isSeconds ? "beats" : "seconds";
-                                Console.WriteLine($"[ObjectTransformSet] t={_currentSongTime:F2} Obj {objIdx} ({objName}) → transform={posIdx} dur={duration:F2}s ({durationOriginal:F2}{(isSeconds ? "s" : "b")}) [mode={timeMode}]");
+                                if (!Quiet) Console.WriteLine($"[ObjectTransformSet] t={_currentSongTime:F2} Obj {objIdx} ({objName}) → transform={posIdx} dur={duration:F2}s ({durationOriginal:F2}{(isSeconds ? "s" : "b")}) [mode={timeMode}]");
                             }
                         }
                     }
@@ -1427,7 +1433,7 @@ public class EventProcessor
                                 _objAnimators[objIdx]!.Scale = transformScale;
                             }
                             
-                            Console.WriteLine($"[ObjectPositionSet] t={_currentSongTime:F2} Obj {objIdx} ({objName}) → pos=({targetPos.X:F3},{targetPos.Y:F3}) posIdx={posIdx} visible={wasVisible} (instant)");
+                            if (!Quiet) Console.WriteLine($"[ObjectPositionSet] t={_currentSongTime:F2} Obj {objIdx} ({objName}) → pos=({targetPos.X:F3},{targetPos.Y:F3}) posIdx={posIdx} visible={wasVisible} (instant)");
                             // Cancel any active tween for this object
                             CancelObjectTween(objIdx);
                             
@@ -1440,22 +1446,22 @@ public class EventProcessor
                                 {
                                     // Update the current transform index
                                     objs[objIdx].CurrentTransformIndex = posIdx;
-                                    Console.WriteLine($"[ObjectPositionSet] DEBUG: Updated CurrentTransformIndex to {posIdx}, Fixed={obj.Fixed}");
+                                    if (!Quiet) Console.WriteLine($"[ObjectPositionSet] DEBUG: Updated CurrentTransformIndex to {posIdx}, Fixed={obj.Fixed}");
                                 }
                                 else
                                 {
                                     // Update X/Y directly for objects without Transform array
                                     objs[objIdx].X = targetPos.X;
                                     objs[objIdx].Y = targetPos.Y;
-                                    Console.WriteLine($"[ObjectPositionSet] DEBUG: Updated obj.X/Y to ({targetPos.X:F3},{targetPos.Y:F3}), Fixed={obj.Fixed}");
+                                    if (!Quiet) Console.WriteLine($"[ObjectPositionSet] DEBUG: Updated obj.X/Y to ({targetPos.X:F3},{targetPos.Y:F3}), Fixed={obj.Fixed}");
                                 }
                             }
                         }
                         else
                         {
                             // Interpolated change
-                            Console.WriteLine($"[ObjectPositionSet] t={_currentSongTime:F2} Obj {objIdx} ({objName}) → pos=({targetPos.X:F3},{targetPos.Y:F3}) posIdx={posIdx} visible={wasVisible} dur={duration:F2}s");
-                            Console.WriteLine($"[ObjectPositionSet] DEBUG: Starting tween from ({_objAnimators[objIdx]!.Position.X:F3},{_objAnimators[objIdx]!.Position.Y:F3}) to ({targetPos.X:F3},{targetPos.Y:F3})");
+                            if (!Quiet) Console.WriteLine($"[ObjectPositionSet] t={_currentSongTime:F2} Obj {objIdx} ({objName}) → pos=({targetPos.X:F3},{targetPos.Y:F3}) posIdx={posIdx} visible={wasVisible} dur={duration:F2}s");
+                            if (!Quiet) Console.WriteLine($"[ObjectPositionSet] DEBUG: Starting tween from ({_objAnimators[objIdx]!.Position.X:F3},{_objAnimators[objIdx]!.Position.Y:F3}) to ({targetPos.X:F3},{targetPos.Y:F3})");
                             // Check if there's already an active tween for this object
                             bool hasActiveTween = false;
                             float remainingTime = 0f;
@@ -1480,7 +1486,7 @@ public class EventProcessor
                             {
                                 if (obj.Fixed && remainingTime > 0.01f)
                                 {
-                                    Console.WriteLine($"[TweenFuse] Obj {objIdx} ({objName}): Canceling old tween ({remainingTime:F3}s left), will fuse into new movement");
+                                    if (!Quiet) Console.WriteLine($"[TweenFuse] Obj {objIdx} ({objName}): Canceling old tween ({remainingTime:F3}s left), will fuse into new movement");
                                 }
                                 CancelObjectTween(objIdx);
                             }
@@ -1528,7 +1534,7 @@ public class EventProcessor
                             if (remainingTime > 0.01f)
                             {
                                 string timeMode = !obj.Fixed && !isSeconds ? "beats" : "seconds";
-                                Console.WriteLine($"[SmoothFuse] Obj {objIdx} ({objName}): Fused animation using duration {duration:F2}s ({durationOriginal:F2}{(isSeconds ? "s" : "b")}) [mode={timeMode}]");
+                                if (!Quiet) Console.WriteLine($"[SmoothFuse] Obj {objIdx} ({objName}): Fused animation using duration {duration:F2}s ({durationOriginal:F2}{(isSeconds ? "s" : "b")}) [mode={timeMode}]");
                             }
                         }
                     }
@@ -1553,7 +1559,7 @@ public class EventProcessor
                     {
                         _hasCameraEvents = false;
                         
-                        Console.WriteLine($"[CameraSet] Switching to AUTO mode (_hasCameraEvents=false)");
+                        if (!Quiet) Console.WriteLine($"[CameraSet] Switching to AUTO mode (_hasCameraEvents=false)");
                         
                         // If we're mid-transition, use the TARGET values as the starting point
                         // for auto-camera to avoid visual jumps
@@ -1562,7 +1568,7 @@ public class EventProcessor
                             _autoCamTargetX     = Camera!.TargetX;
                             _autoCamTargetY     = Camera!.TargetY;
                             _autoCamTargetScale = Camera!.TargetScale;
-                            Console.WriteLine($"[CameraSet] Auto-camera starting from transition target: ({_autoCamTargetX:F1}, {_autoCamTargetY:F1})");
+                            if (!Quiet) Console.WriteLine($"[CameraSet] Auto-camera starting from transition target: ({_autoCamTargetX:F1}, {_autoCamTargetY:F1})");
                         }
                         else
                         {
@@ -1570,7 +1576,7 @@ public class EventProcessor
                             _autoCamTargetX     = Camera!.X;
                             _autoCamTargetY     = Camera!.Y;
                             _autoCamTargetScale = Camera!.Scale;
-                            Console.WriteLine($"[CameraSet] Auto-camera starting from current pos: ({_autoCamTargetX:F1}, {_autoCamTargetY:F1})");
+                            if (!Quiet) Console.WriteLine($"[CameraSet] Auto-camera starting from current pos: ({_autoCamTargetX:F1}, {_autoCamTargetY:F1})");
                         }
                         
                         // Cancel any active camera transition so it doesn't fight the auto-camera lerp
@@ -1584,7 +1590,7 @@ public class EventProcessor
                     if (camIdx < 0 || camIdx >= cams.Count)
                     {
                         // Out of range → fallback to auto
-                        Console.WriteLine($"[CameraSet] WARNING: Camera target {camIdx} out of range (0-{cams.Count - 1}), falling back to AUTO mode");
+                        if (!Quiet) Console.WriteLine($"[CameraSet] WARNING: Camera target {camIdx} out of range (0-{cams.Count - 1}), falling back to AUTO mode");
                         _hasCameraEvents = false;
                         
                         // Same logic as mode="auto" above
@@ -1617,13 +1623,13 @@ public class EventProcessor
 
                     _hasCameraEvents = true;
                     
-                    Console.WriteLine($"[CameraSet] MANUAL mode activated (_hasCameraEvents=true)");
+                    if (!Quiet) Console.WriteLine($"[CameraSet] MANUAL mode activated (_hasCameraEvents=true)");
                     
                     // Get scale with proper format handling
                     float clampedScale = GetCameraScale(cam);
                     
                     string timeMode = !isSeconds ? "beats" : "seconds";
-                    Console.WriteLine($"[CameraSet] target={camIdx} pos=({cam.X:F1},{cam.Y:F1}) scale={clampedScale:F3} transTime={transTime:F2}s ({durationOriginal:F2}{(isSeconds ? "s" : "b")}) [mode={timeMode}] format={(cam.UsesNestedPositionFormat ? "nested" : "legacy")}");
+                    if (!Quiet) Console.WriteLine($"[CameraSet] target={camIdx} pos=({cam.X:F1},{cam.Y:F1}) scale={clampedScale:F3} transTime={transTime:F2}s ({durationOriginal:F2}{(isSeconds ? "s" : "b")}) [mode={timeMode}] format={(cam.UsesNestedPositionFormat ? "nested" : "legacy")}");
                     
                     // ZOOM PRESERVATION: Only preserve zoom if there's an active CameraZoom EVENT
                     // Check IsZoomEvent flag to distinguish CameraZoom from regular CameraSet transitions
@@ -1643,7 +1649,7 @@ public class EventProcessor
                         // Only preserve zoom if it's significantly different from 1.0
                         if (Math.Abs(currentZoomRatio - 1.0f) > 0.05f)
                         {
-                            Console.WriteLine($"[CameraSet] Preserving zoom ratio {currentZoomRatio:F2}x (current={Camera.Scale:F3}, base={Camera.BaseScale:F3}) [active CameraZoom event]");
+                            if (!Quiet) Console.WriteLine($"[CameraSet] Preserving zoom ratio {currentZoomRatio:F2}x (current={Camera.Scale:F3}, base={Camera.BaseScale:F3}) [active CameraZoom event]");
                         }
                         else
                         {
@@ -1657,7 +1663,7 @@ public class EventProcessor
                     
                     // Apply preserved zoom ratio to new camera's base scale
                     float targetScale = clampedScale * currentZoomRatio;
-                    Console.WriteLine($"[CameraSet] New base scale={clampedScale:F3}, zoom ratio={currentZoomRatio:F2}x → target scale={targetScale:F3}");
+                    if (!Quiet) Console.WriteLine($"[CameraSet] New base scale={clampedScale:F3}, zoom ratio={currentZoomRatio:F2}x → target scale={targetScale:F3}");
                     
                     // SMART TRANSITION: If position isn't changing, only transition scale
                     // This prevents CameraSet from canceling active position transitions
@@ -1742,14 +1748,14 @@ public class EventProcessor
                     
                     string cameraMode = _hasCameraEvents ? "manual" : "auto";
                     string timeMode = !isSeconds ? "beats" : "seconds";
-                    Console.WriteLine($"[CameraZoom] value={zoomValue:F2} baseScale={baseScale:F3} targetScale={targetScale:F3} dur={duration:F2}s ({durationOriginal:F2}{(isSeconds ? "s" : "b")}) [mode={timeMode}] [camera={cameraMode}]");
+                    if (!Quiet) Console.WriteLine($"[CameraZoom] value={zoomValue:F2} baseScale={baseScale:F3} targetScale={targetScale:F3} dur={duration:F2}s ({durationOriginal:F2}{(isSeconds ? "s" : "b")}) [mode={timeMode}] [camera={cameraMode}]");
                     
                     // Update auto-camera target if in auto-camera mode
                     // This ensures auto-camera doesn't fight against the zoom
                     if (!_hasCameraEvents)
                     {
                         _autoCamTargetScale = targetScale;
-                        Console.WriteLine($"[CameraZoom] Updated auto-camera target scale to {targetScale:F3}");
+                        if (!Quiet) Console.WriteLine($"[CameraZoom] Updated auto-camera target scale to {targetScale:F3}");
                     }
                     
                     // Use StartScaleTransition to preserve any active position transitions
@@ -1808,7 +1814,7 @@ public class EventProcessor
                 {
                     // Execute an action_pack by index (0-based) from the timeline
                     int packIdx = (int)(action.Props.ActionPack ?? -1f);
-                    Console.WriteLine($"[RunActionPack] Executing ActionPack {packIdx} at time {_currentSongTime:F2}s");
+                    if (!Quiet) Console.WriteLine($"[RunActionPack] Executing ActionPack {packIdx} at time {_currentSongTime:F2}s");
                     FireActionPack(packIdx, _actionPackNoteTime); // nested in a note's pack: keep its time
                     break;
                 }
@@ -1876,17 +1882,17 @@ public class EventProcessor
     private void FireActionPackCore(int packIndex)
     {
         var packs = _level.Events.ActionPacks;
-        Console.WriteLine($"[FireActionPack] Requested pack {packIndex} (0-based), total packs available: {packs.Count}");
+        if (!Quiet) Console.WriteLine($"[FireActionPack] Requested pack {packIndex} (0-based), total packs available: {packs.Count}");
         
         // packIndex is 0-based (standard array indexing)
         if (packIndex < 0 || packIndex >= packs.Count)
         {
-            Console.WriteLine($"[FireActionPack] ERROR: Invalid pack index {packIndex} (valid range: 0-{packs.Count - 1})");
-            Console.WriteLine($"[FireActionPack] NOTE: If action_packs are defined in events.json, ensure they're being loaded into FnmmLevel.Events.ActionPacks");
+            if (!Quiet) Console.WriteLine($"[FireActionPack] ERROR: Invalid pack index {packIndex} (valid range: 0-{packs.Count - 1})");
+            if (!Quiet) Console.WriteLine($"[FireActionPack] NOTE: If action_packs are defined in events.json, ensure they're being loaded into FnmmLevel.Events.ActionPacks");
             return;
         }
         
-        Console.WriteLine($"[FireActionPack] Firing pack {packIndex} with {packs[packIndex].Actions.Count} actions");
+        if (!Quiet) Console.WriteLine($"[FireActionPack] Firing pack {packIndex} with {packs[packIndex].Actions.Count} actions");
         
         foreach (var action in packs[packIndex].Actions)
         {
@@ -1995,7 +2001,7 @@ public class EventProcessor
                 lines.Add($"  UNKNOWN EVENT TYPE: {t}");
             lines.Add("");
             System.IO.File.AppendAllLines(logPath, lines);
-            Console.WriteLine($"[FunkyMakerPlayer] Unknown events logged to {logPath}");
+            if (!Quiet) Console.WriteLine($"[FunkyMakerPlayer] Unknown events logged to {logPath}");
         }
         catch { }
     }

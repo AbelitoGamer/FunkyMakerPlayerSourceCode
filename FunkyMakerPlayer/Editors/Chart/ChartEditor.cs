@@ -50,7 +50,9 @@ namespace FunkyMakerPlayer.Editors.Chart
         private FnmmNote? _selectedNote;
         private int _selectedNoteLane = -1;
         private int _selectedNoteStrumline = 0;
-        private readonly List<(int lane, float relBeat, float duration, float skin, float onPress, float onMiss)> _clipboardNotes = new();
+        // noteExtra / propsExtra: JSON fields the model doesn't know, so pasted copies keep them too.
+        private readonly List<(int lane, float relBeat, float duration, float skin, float onPress, float onMiss,
+            Dictionary<string, System.Text.Json.JsonElement>? noteExtra, Dictionary<string, System.Text.Json.JsonElement>? propsExtra)> _clipboardNotes = new();
 
         private enum DragMode { None, Scrubber, MoveNote, ResizeHold, NewHoldTail }
         private DragMode _dragMode = DragMode.None;
@@ -907,7 +909,8 @@ namespace FunkyMakerPlayer.Editors.Chart
                 {
                     float b = TimeUnitsToBeats(n.Start);
                     if (b >= barStart - 0.002f && b < barEnd - 0.002f)
-                        _clipboardNotes.Add((lane, Math.Max(0f, b - barStart), n.Duration, n.Props.Skin, n.Props.OnPressEvent, n.Props.OnMissEvent));
+                        _clipboardNotes.Add((lane, Math.Max(0f, b - barStart), n.Duration, n.Props.Skin, n.Props.OnPressEvent, n.Props.OnMissEvent,
+                            n.Extra, n.Props.Extra));
                 }
             }
 
@@ -943,7 +946,12 @@ namespace FunkyMakerPlayer.Editors.Chart
                 {
                     Start = destUnits,
                     Duration = item.duration,
-                    Props = new NoteProps { Skin = item.skin, OnPressEvent = item.onPress, OnMissEvent = item.onMiss }
+                    Props = new NoteProps
+                    {
+                        Skin = item.skin, OnPressEvent = item.onPress, OnMissEvent = item.onMiss,
+                        Extra = item.propsExtra == null ? null : new(item.propsExtra),
+                    },
+                    Extra = item.noteExtra == null ? null : new(item.noteExtra),
                 }));
             }
 

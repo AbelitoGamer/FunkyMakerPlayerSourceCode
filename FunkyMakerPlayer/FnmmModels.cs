@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace FunkyMakerPlayer;
@@ -7,6 +8,9 @@ namespace FunkyMakerPlayer;
 // ── meta.json ──────────────────────────────────────────────────────────────
 public class FnmmMeta
 {
+    /// <summary>JSON properties this model does not know, kept so saving never drops them.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [JsonPropertyName("name")]    public string Name    { get; set; } = "";
     [JsonPropertyName("UUID")]    public string UUID    { get; set; } = "";
     [JsonPropertyName("version")] public string Version { get; set; } = "";
@@ -15,6 +19,9 @@ public class FnmmMeta
 // ── data.json ──────────────────────────────────────────────────────────────
 public class NoteProps
 {
+    /// <summary>JSON properties this model does not know, kept so saving never drops them.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [JsonPropertyName("skin")]         public float Skin         { get; set; }
     [JsonPropertyName("onPressEvent")] public float OnPressEvent { get; set; } = -1f;
     [JsonPropertyName("onMissEvent")]  public float OnMissEvent  { get; set; } = -1f;
@@ -34,6 +41,9 @@ public class NoteProps
 
 public class FnmmNote
 {
+    /// <summary>JSON properties this model does not know, kept so saving never drops them.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     /// <summary>Time in beats when the note starts.</summary>
     [JsonPropertyName("start")]    public float Start    { get; set; }
     /// <summary>Duration in beats (0 = tap note, >0 = hold note).</summary>
@@ -43,6 +53,9 @@ public class FnmmNote
 
 public class FnmmData
 {
+    /// <summary>JSON properties this model does not know, kept so saving never drops them.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [JsonPropertyName("bpm")]        public float Bpm     { get; set; } = 0f;
     [JsonPropertyName("version")]    public float Version { get; set; }
     [JsonPropertyName("npb")]        public float Npb     { get; set; } = 4f;
@@ -63,12 +76,18 @@ public class FnmmData
 // ── scene.json ─────────────────────────────────────────────────────────────
 public class Vec2
 {
+    /// <summary>JSON properties this model does not know, kept so saving never drops them.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [JsonPropertyName("x")] public float X { get; set; }
     [JsonPropertyName("y")] public float Y { get; set; }
 }
 
 public class RgbColor
 {
+    /// <summary>JSON properties this model does not know, kept so saving never drops them.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [JsonPropertyName("r")] public float R { get; set; } = 255f;
     [JsonPropertyName("g")] public float G { get; set; } = 255f;
     [JsonPropertyName("b")] public float B { get; set; } = 255f;
@@ -76,6 +95,9 @@ public class RgbColor
 
 public class Transform
 {
+    /// <summary>JSON properties this model does not know, kept so saving never drops them.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [JsonPropertyName("position")]     public Vec2 Position     { get; set; } = new();
     [JsonPropertyName("scale")]        public Vec2 Scale        { get; set; } = new();
     [JsonPropertyName("scrollFactor")] public Vec2 ScrollFactor { get; set; } = new() { X = 1f, Y = 1f };
@@ -83,6 +105,9 @@ public class Transform
 
 public class SceneObject
 {
+    /// <summary>JSON properties this model does not know, kept so saving never drops them.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     // ── V2 Format (legacy) ──
     [JsonPropertyName("spr")]       public string Spr       { get; set; } = "";
     [JsonPropertyName("x")]         public float  X         { get; set; }
@@ -185,6 +210,9 @@ public class SceneObject
 
 public class SceneCamera
 {
+    /// <summary>JSON properties this model does not know, kept so saving never drops them.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [JsonPropertyName("x")]     public float X     { get; set; }
     [JsonPropertyName("y")]     public float Y     { get; set; }
     [JsonPropertyName("scale")] public float Scale { get; set; } = 1.0f;
@@ -203,6 +231,9 @@ public class SceneCamera
     // Helper class for nested position format
     public class Position
     {
+        /// <summary>JSON properties this model does not know, kept so saving never drops them.</summary>
+        [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
         [JsonPropertyName("x")] public float X { get; set; }
         [JsonPropertyName("y")] public float Y { get; set; }
     }
@@ -210,6 +241,9 @@ public class SceneCamera
 
 public class FnmmScene
 {
+    /// <summary>JSON properties this model does not know, kept so saving never drops them.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [JsonPropertyName("objects")]   public List<SceneObject>  Objects   { get; set; } = new();
     [JsonPropertyName("cameras")]   public List<SceneCamera>  Cameras   { get; set; } = new();
     [JsonPropertyName("icons")]     public List<string>       Icons     { get; set; } = new();
@@ -219,6 +253,9 @@ public class FnmmScene
 // ── events.json ────────────────────────────────────────────────────────────
 public class EventActionProps
 {
+    /// <summary>JSON properties this model does not know, kept so saving never drops them.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     // ObjectAnimationSet / ObjectSpriteSet / ObjectVisibilitySet / ObjectBlendColor
     [JsonPropertyName("object")]  public float?  Object  { get; set; }
     [JsonPropertyName("anim")]    public float?  Anim    { get; set; }
@@ -329,12 +366,18 @@ public class EventActionProps
 
 public class EventAction
 {
+    /// <summary>JSON properties this model does not know, kept so saving never drops them.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [JsonPropertyName("type")]  public string          Type  { get; set; } = "";
     [JsonPropertyName("props")] public EventActionProps Props { get; set; } = new();
 }
 
 public class FnmmEvent
 {
+    /// <summary>JSON properties this model does not know, kept so saving never drops them.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     /// <summary>Time in beats.</summary>
     [JsonPropertyName("time")]    public float             Time    { get; set; }
     [JsonPropertyName("actions")] public List<EventAction> Actions { get; set; } = new();
@@ -342,6 +385,9 @@ public class FnmmEvent
 
 public class FnmmEvents
 {
+    /// <summary>JSON properties this model does not know, kept so saving never drops them.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [JsonPropertyName("events")]       public List<FnmmEvent>        Events      { get; set; } = new();
     /// <summary>
     /// action_packs[i] = a list of EventActions that can be referenced by index.
@@ -352,12 +398,18 @@ public class FnmmEvents
 
 public class ActionPack
 {
+    /// <summary>JSON properties this model does not know, kept so saving never drops them.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [JsonPropertyName("actions")] public List<EventAction> Actions { get; set; } = new();
 }
 
 // ── sprite.json ────────────────────────────────────────────────────────────
 public class SpriteAnimData
 {
+    /// <summary>JSON properties this model does not know, kept so saving never drops them.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     [JsonPropertyName("bilinear")] public bool   Bilinear { get; set; }
     [JsonPropertyName("loop")]     public bool   Loop     { get; set; }
     /// <summary>Number of frames (can be int or string in JSON).</summary>
@@ -367,6 +419,7 @@ public class SpriteAnimData
     [JsonPropertyName("offset")]   public Vec2   Offset   { get; set; } = new();
     [JsonPropertyName("scale")]    public float  Scale    { get; set; }
 
+    [System.Text.Json.Serialization.JsonIgnore]
     public int FrameCount => Num is System.Text.Json.JsonElement je
         ? (je.ValueKind == System.Text.Json.JsonValueKind.String
             ? int.Parse(je.GetString()!)
@@ -426,6 +479,9 @@ public class SpriteAnimData
 
 public class FnmmSprite
 {
+    /// <summary>JSON properties this model does not know, kept so saving never drops them.</summary>
+    [JsonExtensionData] public Dictionary<string, JsonElement>? Extra { get; set; }
+
     /// <summary>
     /// 1 = multi-anim spritesheet (one PNG per anim index, each is a horizontal strip of N frames).
     /// 2 = single-anim spritesheet (one PNG, horizontal strip of N frames).
@@ -448,6 +504,12 @@ public class FnmmLevel
     public Dictionary<string, byte[]> LooseImages { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public byte[]? MusicData { get; set; }
     public string  LevelName { get; set; } = "";
+    /// <summary>
+    /// The JSON text each file had when loaded ("data.json", "scene.json", "events.json",
+    /// "meta.json", "sprites/&lt;name&gt;/sprite.json"). FnmmSaver uses it to write unchanged numbers
+    /// with their original double precision instead of the model's float.
+    /// </summary>
+    public Dictionary<string, string> SourceJson { get; } = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Fork: level converted from an osu!mania .osu (Osu/OsuLevelLoader).</summary>
     public bool IsOsu { get; set; }
     /// <summary>Fork (osu! levels): the beatmap background image, drawn behind the notes.</summary>

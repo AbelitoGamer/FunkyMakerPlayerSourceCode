@@ -1076,6 +1076,11 @@ public partial class Game1 : Game
             ce.PausePlaybackFromFocusLoss();
             ce.SyncInputState();
         }
+        else if (_activeEditor is Editors.ArrowCam.ArrowCamEditor ace)
+        {
+            ace.PausePlaybackFromFocusLoss();
+            ace.SyncInputState();
+        }
 
         // Auto-pause if solo gameplay is active (not in menus or multiplayer)
         // Disabled in multiplayer - can't pause during PvP matches
@@ -1232,6 +1237,11 @@ public partial class Game1 : Game
             {
                 inactiveCe.PausePlaybackFromFocusLoss();
                 inactiveCe.SyncInputState();
+            }
+            else if (_activeEditor is Editors.ArrowCam.ArrowCamEditor inactiveAce)
+            {
+                inactiveAce.PausePlaybackFromFocusLoss();
+                inactiveAce.SyncInputState();
             }
 
             if (!_isMultiplayerMatch && _level != null && _started && !_paused && !_inPauseMenu && !(_gameOverOverlay?.IsActive ?? false))
@@ -1960,7 +1970,10 @@ public partial class Game1 : Game
             }
             else if (_levelSelector.LevelSelected && _levelSelector.SelectedLevelPath != null)
             {
-                OpenChartEditor(_levelSelector.SelectedLevelPath, _levelSelectorReturnTarget);
+                if (_levelSelectorForArrowCam)
+                    OpenArrowCamEditor(_levelSelector.SelectedLevelPath);
+                else
+                    OpenChartEditor(_levelSelector.SelectedLevelPath, _levelSelectorReturnTarget);
             }
             
             _prevKb = kb;
@@ -1999,6 +2012,10 @@ public partial class Game1 : Game
             else if (_activeEditor is Editors.Character.CharacterEditor charEd)
             {
                 charEd.Update(dt, kb, Math.Max(1, winBounds.Width), Math.Max(1, winBounds.Height));
+            }
+            else if (_activeEditor is Editors.ArrowCam.ArrowCamEditor ace)
+            {
+                ace.Update(dt, kb, Math.Max(1, winBounds.Width), Math.Max(1, winBounds.Height));
             }
             else
             {
@@ -2527,6 +2544,8 @@ public partial class Game1 : Game
             ce.SyncInputState();
         else if (_activeEditor is Editors.Character.CharacterEditor charEd)
             charEd.SyncInputState();
+        else if (_activeEditor is Editors.ArrowCam.ArrowCamEditor ace)
+            ace.SyncInputState();
         _editorPicker?.SyncInputState();
         _levelSelector?.SyncInputState();
         _mainSettingsMenu?.SyncInputState();

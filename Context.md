@@ -307,10 +307,14 @@ Notes:
 │   │   └── Transfer/            LevelTransferClient.cs (HTTP level up/download, replay
 │   │                            tracks), LocalLevelIndex.cs (hash cache) (§12.1)
 │   ├── Editors/
-│   │   ├── EditorPicker.cs      "Editor Hub": New Chart / Chart Editor / HUD Editor / Character Editor
-│   │   ├── EditorType.cs        NewChart, Chart, Hud, Character (+ upcoming placeholders:
+│   │   ├── EditorPicker.cs      "Editor Hub": New Chart / Chart Editor / HUD Editor / Character Editor /
+│   │   │                        Arrow Camera Editor
+│   │   ├── EditorType.cs        NewChart, Chart, Hud, Character, ArrowCam (+ upcoming placeholders:
 │   │   │                        Stage/Alphabet/Sprite/Event/Week/Dialogue)
 │   │   ├── IEditor.cs           IDirectScreen + Update/BackPressed/IsModified
+│   │   ├── ArrowCam/            Arrow Camera Editor (§11): ArrowCamEditor.cs (load/save/undo),
+│   │   │                        .Ui.cs (layout/input), .Preview.cs (stage), ArrowCamGenerator.cs
+│   │   │                        (areas → cameras/packs/events, strip), ArrowCamModels.cs (arrowcams.json)
 │   │   ├── Character/           CharacterEditor.cs, CharacterLibrary.cs, CharacterModels.cs,
 │   │   │                        SparrowCharacterImporter.cs, SpritemapCharacterImporter.cs (§11)
 │   │   ├── Chart/
@@ -318,7 +322,8 @@ Notes:
 │   │   │   ├── ChartTimeline.cs
 │   │   │   ├── NoteGrid.cs
 │   │   │   ├── EditorAudioManager.cs
-│   │   │   ├── LevelSelector.cs level picker + "new chart" creator (BPM, .ogg)
+│   │   │   ├── LevelSelector.cs level picker + "new chart" creator (BPM, .ogg); also the Arrow
+│   │   │   │                    Camera Editor's picker (own title, no create button)
 │   │   │   └── UndoManager.cs
 │   │   └── Common/              BackupManager, FileValidator
 │   ├── Platforms/Android/       MainActivity, CrashDialog, ModsDocumentProvider, LevelShareProvider, AndroidMemoryBudget
@@ -1979,7 +1984,7 @@ Menus and editors play short sound effects through `UI/UiSfx.cs`.
 ## 11. Editors
 
 `EditorPicker` ("Editor Hub"; opened by the `EDITORS` card or `7` on the main
-menu) lists four working entries (arrows/mouse, Enter/Space, Esc):
+menu) lists five working entries (arrows/mouse, Enter/Space, Esc):
 
 | Entry | `EditorType` | Opens |
 |---|---|---|
@@ -1987,6 +1992,7 @@ menu) lists four working entries (arrows/mouse, Enter/Space, Esc):
 | Chart Editor | `Chart` | `LevelSelector` → `ChartEditor` |
 | HUD Editor | `Hud` | `MainSettingsMenu` launcher → `HudEditor` |
 | Character Editor | `Character` | `CharacterEditor` (`Editors/Character/CharacterEditor.cs`) |
+| Arrow Camera Editor | `ArrowCam` | `LevelSelector(title:, allowCreate: false)` → `ArrowCamEditor` (`Editors/ArrowCam/`; blocked on phones like the Chart Editor) |
 
 The other `EditorType` values (Stage, Alphabet, Sprite, Event, Week,
 Dialogue) remain in the enum as upcoming tools.
@@ -2069,6 +2075,88 @@ The removed keys were 1–4, Q, W, Tab, Z, X, [, ], T, B, V, C, H, N, +/-, O, P 
   optionally updates `scene.Icons`, and can suspend `ChartEditor` to launch `CharacterEditor`
   directly (`+ CHARACTER EDITOR`) and return cleanly on `Esc`. Saved `.FNMM` files embed
   standard `sprites/<name>/sprite.json` + `0.png..N.png` strips for 100% FunkyMaker compatibility.
+
+### Arrow Camera Editor (`Editors/ArrowCam/`, 2026-11-29)
+
+"Arrow cameras" = the FNF effect where the camera is pushed a little toward the arrow the focused
+character presses, then eases back. FunkyMaker has no code, so a level needs, per base camera, 4 extra
+cameras (left/down/up/right) and either an action pack per direction on every note's onPressEvent or
+a CameraSet event per note, done by hand per turn. HEART was made like that: cameras in blocks of 5
+(centre, L, D, U, R), pack *i* = `CameraSet focus → cam i`, 2 s, `default` easing; only the notes of
+the focused singer carry packs; player onMissEvent = centre pack; turns marked by the level's own
+CameraSet events; no return events. This editor builds all of it from **areas**.
+
+- **UI**: left = strumline selector `< n >` (role + its sprite names), SNAP / ZOOM, and a read-only
+  grid (time goes down, playhead at 28 %, 1x = an 8th note per lane width) with a thin **area lane**
+  on its left: click = START, click again = END (snapped), right-click / Esc cancels; click an area
+  to select it, drag its white edges to resize. Notes get a badge: `P` = action pack, `E` = timeline
+  event, `·` = chord note covered by another lane's event; notes outside areas are dimmed. Right =
+  stage preview + inspector of the selected area (or help + warnings). Top: Back, PLAY/PAUSE, UNDO,
+  REDO, SAVE; timeline scrubber with every area drawn on it. Keys: Space, Ctrl+S, Ctrl+Z / Ctrl+Y,
+  Esc, mouse wheel (scroll) / Ctrl+wheel (zoom); everything else is a button. The wheel is smooth
+  (`ScrollBy` sets `_scrollTarget`, `UpdateSmoothScroll` eases `_time` toward it, ~18/s); any other
+  seek cancels it.
+- **Area settings** (`ArrowCamArea`, times in seconds): base camera (`AUTO` = the camera the level's
+  own CameraSet events focus at the area's first note, or a scene camera picked by hand), push
+  left/right and up/down (world units), push time + easing, time unit (seconds/beats →
+  `transitionTimeUnit`), return on/off + delay after the note/hold ends + time + easing, method
+  `ACTION PACKS` / `EVENTS`, miss recentres (packs method: notes with an empty onMissEvent get a pack
+  to the base camera), focus base at start (adds a CameraSet to the base at START). New areas copy
+  the settings of the last edited/selected one; COPY TO ALL AREAS copies them (not the base or the
+  time range) to every area.
+- **Generation** (`ArrowCamGenerator.Generate`, on the level's raw JSON trees `LevelDocs`, never
+  through the player's models, so unknown fields survive): direction cameras = base ± push (clone of
+  the base camera's JSON, same scale/format); an identical existing camera or pack (even the user's)
+  is reused instead of adding one. Notes that start in [START, END) are claimed by the first area (by
+  start time) that contains them. Packs method: onPressEvent is only set where it was -1; **notes that
+  already have their own onPress pack get a timeline CameraSet event instead** (owner's choice).
+  Chords: every note gets its pack, one event per chord (the highest lane, which is what fires last
+  in game). Returns: one CameraSet to the base after each run of notes closer than the delay
+  (`maxEnd + delay`), skipped if, between the run's **last press** (not the end of a hold) and the
+  return, the level's own CameraSet, another area's start or another area's arrow comes first (it
+  would undo a turn change). Returns are checked after every area's pushes are known. Before
+  2026-11-29 the window started at the hold's end, so a turn during a long hold (Mortis 99.35 s,
+  111.35 s, 118.35 s) got a 2 s return to the old character's camera. Generated events go in new event objects (one per time), inserted in time order.
+  Warnings per area (no base camera, overlapping notes, notes moved to events, the level's CameraSets
+  inside the area) and globally (> 50 cameras: FunkyMaker's editor UI only lets you pick cameras
+  0-49, but the game has no limit, per the owner, 2026-11-29; so it is only a notice).
+- **Tracking / safety**: `arrowcams.json` inside the .fnmm (next to data.json) holds the areas and
+  what was generated (`ArrowCamTracking`: cameras by index + values, packs by index + canonical-JSON
+  fingerprint, event actions by time + fingerprint, notes by strumline/lane/start + field + the
+  fingerprint of the pack they were given). On load, `Strip` removes all of it first: notes go back to
+  -1 only if they still point at a pack with that fingerprint; event actions only if they still match;
+  packs/cameras only if they still match **and** nothing else references them (a generated
+  camera/pack the user started using is kept as theirs). Removal **renumbers** every reference
+  (CameraSet targets in events and packs, scene objects' `camera`, note onPress/onMiss,
+  RunActionPack). Anything changed outside the editor is left alone and reported. Areas are then
+  regenerated on every change (throttled 0.15 s) from that stripped copy. FunkyMaker should keep the
+  extra zip entry when it re-exports a level (owner, 2026-11-29). If it were ever dropped, the next
+  load finds no tracking and treats everything as the user's (nothing is removed, new areas add new
+  items).
+- **Save**: rewrites the .fnmm in a background task (`WriteLevel`): data/scene/events JSON replaced,
+  `arrowcams.json` written (dropped when there are no areas and nothing generated), every other entry
+  copied (PNG/OGG re-deflated with `Fastest`), to `<path>.arrowcam.tmp` then moved over;
+  `BackupManager.CreateBackupIfNeeded` first (`mods/levels/Backups/<name>/original.fnmm`). Only ZIP
+  levels in the current format: folders, RAR and old-format zips show an error asking to save once
+  from the Chart Editor. Leaving with unsaved changes asks SAVE & EXIT / DISCARD / CANCEL.
+- **Preview** (`ArrowCamEditor.Preview.cs`): real scene + `EventProcessor` on the generated level,
+  rebuilt after each regeneration. Unlike the Chart Editor preview, every note (all strumlines, as if
+  hit) fires its onPress pack and `NotifyNoteHit`; a seek replays the last 3 s stopping exactly at each
+  note and event (camera lerps are frame-rate independent), so the camera is the one the game would
+  show. Moving forward by less than that 3 s (smooth wheel, small drags) just steps on from the
+  current state (`StepPreview`, same as playing) instead of replaying; going back replays. A small
+  backward step of the audio clock while playing (< 50 ms) is held, not replayed. The footer shows
+  the camera x / y / zoom.
+  **Performance**: the preview's `EventProcessor` has `Quiet = true` and it calls
+  `CameraManager.Reset(quiet: true)`. Its per-CameraSet / per-pack `Console.WriteLine`s turned every
+  seek into tens of thousands of log lines per second (Asylum with 31 areas: ~460k lines in 10 s of
+  scrolling), which stalled the Debug console. That was the stutter you got once areas
+  existed. Measured on Asylum (31 areas) after the fix: scroll 0.1–0.5 ms per frame, playback ~1 ms
+  per frame. `Quiet` defaults to false, so gameplay logging is unchanged.
+- Checks done when it was written (scripts not in the repo): generate → save as text → strip ==
+  original level (HEART), regenerate after strip == first generation, renumbering of a camera added
+  after the generated ones, generated camera referenced by the user kept, edited pack kept; a real save
+  of a HEART copy reloaded with `FnmmLoader` + `EventProcessor`; screenshots via `FMP_OPEN=arrowcam`.
 
 ### Character Editor (`Editors/Character/`, 2026-11-25, UI polish 2026-11-26)
 
@@ -3425,6 +3513,10 @@ back gesture = Esc.)
 
 See §11.
 
+### Arrow Camera Editor
+
+See §11 (Space, Ctrl+S, Ctrl+Z / Ctrl+Y, Esc, wheel / Ctrl+wheel; the rest are buttons).
+
 ### HUD Editor
 
 | Key | Action |
@@ -3585,6 +3677,7 @@ Status key: **[fixed]** resolved in the current tree; **[open]** still applies
 | Mod paths/Android import | `PlatformPaths.cs`, `Platforms/Android/*` |
 | Default note style / countdown / font | `DefaultMods/` (files), `DefaultMods.cs` (install + fallback) |
 | Chart editing / new chart / playtest | `Editors/Chart/*`, `Editors/EditorPicker.cs`, `Game1.BeginEditorPlaytest` / `ReturnFromPlaytest` |
+| Arrow cameras (areas → cameras / packs / events, arrowcams.json) | `Editors/ArrowCam/*`, `Game1.Editors.cs` (`OpenArrowCamEditor`) |
 | Character editor / Sparrow & Spritemap import / online local equip | `Editors/Character/*`, `Editors/Chart/ChartEditor.Characters.cs`, `Multiplayer/MultiplayerSettings.cs`, `Multiplayer/MultiplayerMenu*.cs`, `Game1.LevelLoad.cs`, `PlatformPaths.cs` |
 | Multiplayer protocol | `Multiplayer/Rooms/RoomProtocol.cs`, `WsHubConnection.cs`, `NetworkManager.cs`, `NetworkPackets.cs`; server `FunkyMakerTransferServer/worker/src/protocol.ts` + `hub.ts` (keep in sync) |
 | Online server (rooms, transfers, leaderboard, settings) | `FunkyMakerTransferServer/worker/` (`src/registry.ts`, `leaderboard-book.ts`, `transfers.ts`, `wrangler.toml` `[vars]`), §12.z |
@@ -3606,7 +3699,8 @@ After any change:
 them): `FMP_WINDOW=1200x540` (window size; 1200x540 = a 2400x1080 phone at half size),
 `FMP_TOUCH_SIM=1.5` (act as a touch screen with that `UiScale.Touch`; `PointerInput.IsTouch` is
 true), `FMP_OPEN=settings[:tab] | freeplay | editors | credits | replays | online[:screen] | modsfolder |
-folderaccess | notice | level | pause` (`level` / `pause` load `FMP_LEVEL=<path>`; `online:` takes
+folderaccess | notice | level | pause | arrowcam[:area[:seconds]]` (`level` / `pause` / `arrowcam` load `FMP_LEVEL=<path>`;
+`arrowcam` opens the Arrow Camera Editor, optionally with that area (1-based) selected and the playhead there; `online:` takes
 `create`, `browser`, `settings`, `top`, `recent`, `stats`, `detail` (first recent match), and
 `rooms` / `room`, which fill `RoomClient` with a made-up room list / waiting room,
 `RoomClient.Dev.cs`, so those screens can be checked without the server; `notice` shows the
