@@ -2980,6 +2980,16 @@ Supported layouts (both PNG + XML atlas):
   image are drawn like gameplay: tinted (atlas) or lane-coloured (FMM) with the
   X/O overlay. Rows shrink to fit short windows. Verified on screen for both
   bundled skins.
+  - **In-menu skin creator (2026-11-28, `NoteStyle.cs`, `NoteRenderer.cs`, `NoteStyleImporter.cs`, `ArrowsMenu.cs`, `PlatformPaths.cs`):**
+    The scrollable `SKINS` column has a `+ ADD ARROWS (FMM / XML)` button (and `I` key)
+    opening a 2-pane, 2-tab creator screen inside `ArrowsMenu` (top bar: Skin Name via
+    `UI/TextEntry`, `.ZIP / .RAR`, and `FOLDER` quick import; left pane has two sub-tabs:
+    **`FILES`** for compact `2×2` / `2×3` slots + multi-SFX and **`PROPERTIES`** for sizes,
+    opacities, shadow/colorize/FPS, plus a 7-target RGB color tuner covering `noteColors`
+    (`L/D/U/R`), `strumColor`, `tintNegative` (Damage X), and `tintPositive` (Good O);
+    right pane is a tight, in-game-spaced animated **falling-notes gameplay preview**):
+    1. **Codename (Atlas XML)** — 3 explicit PNG+XML slots in a compact `2×2` grid alongside **multi-file Miss SFX** (`miss`, `miss1..miss20`): **Normal Notes & Strums** (required), **Damage Notes (X)** (`negative.png/.xml`), and **Good / Heal Notes (O)** (`positive.png/.xml`). `NoteStyle.TryLoadVariantAtlas` prioritizes explicit `negative`/`positive` atlases over main-sheet fallbacks and duplicates any partial or single-frame custom sprite (e.g. `BulletNote0000` / `AxeNote0000`) across all 4 lanes so `X`/`O` overlays do not leak onto unmatched lanes; `NoteStyle`/`NoteRenderer` also honor optional `noteColors` and `strumColor` overrides from `skin.json`.
+    2. **Funky Maker (FMM)** — `2×3` grid for the 5 PNG slots (`note.png` required; `goodnote.png`, `badnote.png`, `holdtrail.png`, `holdend.png` optional) + **multi-file Miss SFX**, writing `skin.json` (`"noteSystem": "fmm"`, sizes, alphas, `dropShadow`, `noteColors`, `pressedColors`, `strumColor`, `tintNegative`, `tintPositive`). Android pickers use SAF staging via `OpenSingleFileToStagingAsync`, `OpenMultiFilePickerToStagingAsync`, and `OpenDirectoryPickerToStagingAsync`.
 - `Assets/data/notestyles/funkin.json` / `pixel.json` exist but nothing loads
   them (`LoadFromFolder` only reads `funkin.json` inside the style folder).
 

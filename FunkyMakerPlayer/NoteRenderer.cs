@@ -1727,9 +1727,9 @@ public class NoteRenderer
                     }
                 }
                 
-                // Receptors are NOT colorized by lane (they stay grayscale/original)
-                // Only the flying notes get colorized
-                Color receptorColor = Color.White * finalAlpha * alpha * _style.StrumAlpha;
+                // Receptors honor custom skin.json strumColor if set (default White = unaltered PNG).
+                Color baseStrumTint = _style.CustomStrumColor ?? Color.White;
+                Color receptorColor = baseStrumTint * finalAlpha * alpha * _style.StrumAlpha;
                 
                 // Calculate origin for rotation (center of the frame)
                 Vector2 origin = new Vector2(f.FrameW / 2f + f.OffsetX, f.FrameH / 2f + f.OffsetY);
@@ -1846,10 +1846,13 @@ public class NoteRenderer
                     ? Color.White
                     : fallbackTint;
                 
-                // Apply lane colorization if enabled (for grayscale textures)
-                Color tint = _style.ColorizeByLane && skinType == 0
-                    ? LaneColors[lane] * alpha
-                    : baseTint * alpha;
+                // Apply custom skin.json noteColors[lane] if set, or ColorizeByLane fallback
+                Color? customLaneTint = skinType == 0 ? _style.CustomNoteColors[lane] : null;
+                Color tint = customLaneTint.HasValue && (customLaneTint.Value != Color.White || _style.ColorizeByLane)
+                    ? customLaneTint.Value * alpha
+                    : (_style.ColorizeByLane && skinType == 0
+                        ? LaneColors[lane] * alpha
+                        : baseTint * alpha);
                 
                 float s     = _style.NoteScale * sx;
                 

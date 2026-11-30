@@ -272,11 +272,11 @@ public class NoteStyle
         SoundFiles.Play(MissSounds[_missRandom.Next(MissSounds.Count)]);
     }
 
-    /// <summary>Loads miss sounds from a skin folder: miss, miss1…miss9, missnote1…missnote9.</summary>
+    /// <summary>Loads miss sounds from a skin folder: miss, miss1…miss20, missnote1…missnote20.</summary>
     public void LoadMissSounds(string folderPath)
     {
         var names = new List<string> { "miss" };
-        for (int i = 1; i <= 9; i++) { names.Add("miss" + i); names.Add("missnote" + i); }
+        for (int i = 1; i <= 20; i++) { names.Add("miss" + i); names.Add("missnote" + i); }
         foreach (string name in names)
         {
             var sound = SoundFiles.Load(SoundFiles.Find(folderPath, name));
@@ -327,6 +327,11 @@ public class NoteStyle
     public Microsoft.Xna.Framework.Color TintNegative { get; set; } = new Microsoft.Xna.Framework.Color(255, 50,  50);
     public Microsoft.Xna.Framework.Color TintPositive { get; set; } = new Microsoft.Xna.Framework.Color(0,   200, 255);
 
+    /// <summary>Optional per-lane note tint overrides from skin.json "noteColors".</summary>
+    public Microsoft.Xna.Framework.Color?[] CustomNoteColors { get; } = new Microsoft.Xna.Framework.Color?[4];
+    /// <summary>Optional receptor tint override from skin.json "strumColor".</summary>
+    public Microsoft.Xna.Framework.Color? CustomStrumColor { get; set; }
+
     /// <summary>Returns the fallback tint for a skin (0/unknown = White, 1 = negative, 2 = positive).</summary>
     public Microsoft.Xna.Framework.Color GetSkinTint(int skinType) => NoteSkins.Normalize(skinType) switch
     {
@@ -348,9 +353,9 @@ public class NoteStyle
         {
             var files = Directory.GetFiles(folderPath, "*.*", SearchOption.TopDirectoryOnly);
             
-            // Count PNG and XML files
-            int pngCount = files.Count(f => f.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
-            int xmlCount = files.Count(f => f.EndsWith(".xml", StringComparison.OrdinalIgnoreCase));
+            // Count main PNG and XML files (excluding dedicated optional negative/positive atlases)
+            int pngCount = files.Count(f => f.EndsWith(".png", StringComparison.OrdinalIgnoreCase) && !IsReservedVariantAtlas(f));
+            int xmlCount = files.Count(f => f.EndsWith(".xml", StringComparison.OrdinalIgnoreCase) && !IsReservedVariantAtlas(f));
             
             // Only use config system if there's exactly 1 PNG and 1 XML (Codename Engine style)
             // This excludes FMM/VSlice folders with NOTE_assets.png, NOTE_hold.png, etc.
@@ -805,7 +810,7 @@ public class NoteStyle
                 if (p != null && x != null) { notePng = p; noteXml = x; }
             }
             
-            // NEW: If still not found, search for ANY PNG+XML pair in the folder
+            // NEW: If still not found, search for ANY PNG+XML pair in the folder (skipping dedicated X/O atlases)
             if (notePng == null)
             {
                 try
@@ -813,6 +818,7 @@ public class NoteStyle
                     var pngFiles = CaseInsensitivePaths.FilesWithExtension(folderPath, ".png");
                     foreach (var png in pngFiles)
                     {
+                        if (IsReservedVariantAtlas(png)) continue;
                         string? xml = CaseInsensitivePaths.Sibling(png, ".xml");
                         if (xml != null)
                         {
@@ -950,13 +956,20 @@ public class NoteStyle
             
             Console.WriteLine($"[NoteStyle] Loaded {foundFrames}/4 note frames");
             
-            // skinType 1 = negative (X), 2 = positive (O) — frames named e.g. "noteLeft1"
-            string[] notePrefixesSkin = { "noteLeft", "noteDown", "noteUp", "noteRight" };
+            // skinType 1 = negative (X), 2 = positive (O) — frames named e.g. "noteLeft1",
+            // or dedicated negative.png/.xml and positive.png/.xml atlases in the skin folder.
+            string[] notePrefixesSkin = { "noteLeft", "noteDown", "noteUp", "right" };
+            notePrefixesSkin[3] = "noteRight";
             for (int i = 0; i < 4; i++)
             {
                 for (int st = NoteSkins.Negative; st <= NoteSkins.Positive; st++)
                     style.NoteFrames[i, st] = noteAtlas.GetFirstFrame(notePrefixesSkin[i] + st.ToString());
             }
+
+            TryLoadVariantAtlas(folderPath, gd, "negative", style, NoteSkins.Negative, overwriteExisting: true);
+            TryLoadVariantAtlas(folderPath, gd, "badnote", style, NoteSkins.Negative, overwriteExisting: false);
+            TryLoadVariantAtlas(folderPath, gd, "positive", style, NoteSkins.Positive, overwriteExisting: true);
+            TryLoadVariantAtlas(folderPath, gd, "goodnote", style, NoteSkins.Positive, overwriteExisting: false);
 
             // ── Find receptor PNG+XML ─────────────────────────────────────────
             string? recPng = null, recXml = null;
@@ -986,7 +999,7 @@ public class NoteStyle
                     if (p != null && x != null) { recPng = p; recXml = x; }
                 }
                 
-                // NEW: If still not found, search for any OTHER PNG+XML pair (different from notes)
+                // NEW: If still not found, search for any OTHER PNG+XML pair (different from notes and X/O slots)
                 if (recPng == null)
                 {
                     try
@@ -994,6 +1007,7 @@ public class NoteStyle
                         var pngFiles = CaseInsensitivePaths.FilesWithExtension(folderPath, ".png");
                         foreach (var png in pngFiles)
                         {
+                            if (IsReservedVariantAtlas(png)) continue;
                             string? xml = CaseInsensitivePaths.Sibling(png, ".xml");
                             if (xml != null && png != notePng)
                             {
@@ -1261,6 +1275,19 @@ public class NoteStyle
                     if ((root2.TryGetProperty("tintPositive", out var tp) || root2.TryGetProperty("tintInstakill", out tp)) &&
                         tp.ValueKind == System.Text.Json.JsonValueKind.Array)
                         style.TintPositive = ParseColorArray(tp);
+                    if (root2.TryGetProperty("noteColors", out var nc) && nc.ValueKind == System.Text.Json.JsonValueKind.Array)
+                    {
+                        int ci = 0;
+                        foreach (var cel in nc.EnumerateArray())
+                        {
+                            if (ci >= 4) break;
+                            if (FmmNoteSystem.TryReadColor(cel, out var parsedC))
+                                style.CustomNoteColors[ci] = parsedC;
+                            ci++;
+                        }
+                    }
+                    if (root2.TryGetProperty("strumColor", out var sc) && FmmNoteSystem.TryReadColor(sc, out var strumC))
+                        style.CustomStrumColor = strumC;
                 }
                 catch (Exception exJson)
                 {
@@ -1484,6 +1511,91 @@ public class NoteStyle
         }
         
         return false;
+    }
+
+    private static bool IsReservedVariantAtlas(string pngPath)
+    {
+        string stem = Path.GetFileNameWithoutExtension(pngPath);
+        return string.Equals(stem, "negative", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(stem, "positive", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(stem, "badnote", StringComparison.OrdinalIgnoreCase) ||
+               string.Equals(stem, "goodnote", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static void TryLoadVariantAtlas(string folderPath, GraphicsDevice gd, string stem, NoteStyle style, int skinType, bool overwriteExisting = false)
+    {
+        if (!overwriteExisting)
+        {
+            for (int i = 0; i < 4; i++)
+                if (style.NoteFrames[i, skinType] != null) return;
+        }
+
+        string? png = CaseInsensitivePaths.ResolveFile(folderPath, $"{stem}.png")
+                   ?? CaseInsensitivePaths.ResolveFile(folderPath, "shared", "images", $"{stem}.png");
+        string? xml = CaseInsensitivePaths.ResolveFile(folderPath, $"{stem}.xml")
+                   ?? CaseInsensitivePaths.ResolveFile(folderPath, "shared", "images", $"{stem}.xml");
+        if (png == null || xml == null || !File.Exists(png) || !File.Exists(xml)) return;
+
+        try
+        {
+            Texture2D tex;
+            using (var fs = File.OpenRead(png))
+                tex = Texture2D.FromStream(gd, fs);
+            var atlas = new TextureAtlas(tex, File.ReadAllText(xml));
+
+            for (int i = 0; i < 4; i++)
+                style.NoteFrames[i, skinType] = null;
+
+            string[] notePrefixes = { "noteLeft", "noteDown", "noteUp", "noteRight" };
+            string[] codenamePrefixes = { "arrowLEFT", "arrowDOWN", "arrowUP", "arrowRIGHT" };
+            string[] colorPrefixes = { "purple", "blue", "green", "red" };
+            AtlasFrame? firstFallback = null;
+            int found = 0;
+            for (int i = 0; i < 4; i++)
+            {
+                var f = atlas.GetFirstFrame(notePrefixes[i] + "0")
+                     ?? atlas.GetFirstFrame(notePrefixes[i])
+                     ?? atlas.GetFirstFrame(codenamePrefixes[i])
+                     ?? atlas.GetFirstFrame(colorPrefixes[i]);
+                if (f != null)
+                {
+                    style.NoteFrames[i, skinType] = f;
+                    firstFallback ??= f;
+                    found++;
+                }
+            }
+
+            if (found == 0)
+            {
+                var allFrames = atlas.GetAllFrameNames();
+                var detected = DetectArrowFrames(allFrames);
+                for (int i = 0; i < 4; i++)
+                {
+                    if (detected[i] == null) continue;
+                    var f = atlas.GetFirstFrame(detected[i]!);
+                    if (f != null)
+                    {
+                        style.NoteFrames[i, skinType] = f;
+                        firstFallback ??= f;
+                        found++;
+                    }
+                }
+                if (firstFallback == null && allFrames.Count > 0)
+                    firstFallback = atlas.GetFirstFrame(allFrames[0]);
+            }
+
+            // Single-sprite custom atlases (e.g. BulletNote0000 / AxeNote0000) apply to all 4 lanes.
+            if (firstFallback != null)
+            {
+                for (int i = 0; i < 4; i++)
+                    style.NoteFrames[i, skinType] ??= firstFallback;
+            }
+            Console.WriteLine($"[NoteStyle] Loaded optional {stem} atlas for skinType {skinType} (lanes filled: {firstFallback != null})");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[NoteStyle] Failed to load optional {stem} atlas: {ex.Message}");
+        }
     }
 
     private static Microsoft.Xna.Framework.Color ParseColorArray(System.Text.Json.JsonElement arr)
