@@ -83,8 +83,13 @@ public partial class Game1
     private void OpenEditor(Editors.EditorType type)
     {
         Console.WriteLine($"[Game1] Opening editor: {type}");
-        if (type is Editors.EditorType.NewChart or Editors.EditorType.Chart or Editors.EditorType.Hud &&
-            BlockEditorOnMobile(type == Editors.EditorType.Hud ? "HUD Editor" : "Chart Editor"))
+        if (type is Editors.EditorType.NewChart or Editors.EditorType.Chart or Editors.EditorType.Hud or Editors.EditorType.ArrowCam &&
+            BlockEditorOnMobile(type switch
+            {
+                Editors.EditorType.Hud => "HUD Editor",
+                Editors.EditorType.ArrowCam => "Arrow Camera Editor",
+                _ => "Chart Editor",
+            }))
         {
             _editorPicker?.ResetInputCooldown(); // stay in the Editor Hub (also clears EditorChosen, or it reopened every frame)
             return;
@@ -95,11 +100,23 @@ public partial class Game1
             _inEditorPicker = false;
             _inLevelSelector = true;
             _levelSelectorReturnTarget = ChartEditorReturnTarget.EditorPicker;
+            _levelSelectorForArrowCam = false;
             _levelSelector = new Editors.Chart.LevelSelector(
                 _pixel!, _font!, _fontRenderer,
                 startCreateModal: type == Editors.EditorType.NewChart);
             RefreshActiveDiscordPresence(immediate: true);
             Console.WriteLine($"[Game1] Opened Level Selector (startCreateModal={type == Editors.EditorType.NewChart})");
+        }
+        else if (type == Editors.EditorType.ArrowCam)
+        {
+            _inEditorPicker = false;
+            _inLevelSelector = true;
+            _levelSelectorReturnTarget = ChartEditorReturnTarget.EditorPicker;
+            _levelSelectorForArrowCam = true;
+            _levelSelector = new Editors.Chart.LevelSelector(_pixel!, _font!, _fontRenderer,
+                title: "ARROW CAMERA EDITOR — SELECT LEVEL", allowCreate: false);
+            RefreshActiveDiscordPresence(immediate: true);
+            Console.WriteLine("[Game1] Opened Level Selector for the Arrow Camera Editor");
         }
         else if (type == Editors.EditorType.Hud)
         {
@@ -148,6 +165,10 @@ public partial class Game1
                 && _spriteTextureCache != null
                 && string.Equals(FnmmPath, editedPath, StringComparison.OrdinalIgnoreCase);
             ce.DisposeAudio();
+        }
+        else if (_activeEditor is Editors.ArrowCam.ArrowCamEditor ace)
+        {
+            ace.DisposeResources();
         }
         else if (_activeEditor is Editors.Character.CharacterEditor charEd)
         {
@@ -220,6 +241,7 @@ public partial class Game1
     {
         var target = _levelSelectorReturnTarget;
         _levelSelectorReturnTarget = ChartEditorReturnTarget.EditorPicker;
+        _levelSelectorForArrowCam = false;
         _inLevelSelector = false;
         _levelSelector = null;
 
@@ -277,6 +299,29 @@ public partial class Game1
         _activeEditor = ce;
         _editorSessionStartUtc = DateTimeOffset.UtcNow;
         Window.Title = $"Funky Maker Chart Editor — {Path.GetFileName(levelPath)}";
+        RefreshActiveDiscordPresence(immediate: true);
+    }
+
+    /// <summary>Level Selector opened from the Arrow Camera Editor card (it opens that editor, not the Chart Editor).</summary>
+    private bool _levelSelectorForArrowCam;
+
+    private void OpenArrowCamEditor(string levelPath)
+    {
+        if (Osu.OsuLibrary.IsOsuChart(levelPath)) return;
+        if (BlockEditorOnMobile("Arrow Camera Editor")) return;
+        Console.WriteLine($"[Game1] Opening Arrow Camera Editor with level: {levelPath}");
+        _chartEditorReturnTarget = ChartEditorReturnTarget.EditorPicker;
+        _levelSelectorForArrowCam = false;
+        _inLevelSelector = false;
+        _inFreeplay = false;
+        _inEditorPicker = false;
+        _inEditor = true;
+        _levelSelector = null;
+        var ed = new Editors.ArrowCam.ArrowCamEditor(levelPath, _pixel!, _font, _fontRenderer, _noteStyle);
+        ed.ResetInputCooldown();
+        _activeEditor = ed;
+        _editorSessionStartUtc = DateTimeOffset.UtcNow;
+        Window.Title = $"Funky Maker Arrow Camera Editor — {Path.GetFileName(levelPath)}";
         RefreshActiveDiscordPresence(immediate: true);
     }
 

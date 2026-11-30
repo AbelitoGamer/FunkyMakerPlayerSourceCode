@@ -26,6 +26,7 @@ public class NoteSplashMenu : IScreenOverlay
     private ParticleNoteSplash? _previewParticles = null;  // Preview for Extended particles
     private float _animTimer = 0f;
     private int _animLane = 0;
+    private int _animVariant = 0;  // animation variant shown this loop
     
     public NoteSplashMenu(Texture2D pixel, SpriteFont font, GraphicsDevice graphicsDevice, FontRenderer? fontRenderer = null)
     {
@@ -96,6 +97,7 @@ public class NoteSplashMenu : IScreenOverlay
         {
             _animTimer = 0f;
             _animLane = (_animLane + 1) % 4;  // Cycle through lanes
+            _animVariant = _previewStyle?.PickVariant(_animLane) ?? 0;
             
             // Trigger particle preview splash
             if (_previewParticles != null)
@@ -342,12 +344,12 @@ public class NoteSplashMenu : IScreenOverlay
             if (style != null && style.HasTextures && style.SplashFrames[_animLane] != null)
             {
                 // Texture-based splash, played exactly as in game (fps, tint, alpha)
-                var frame = style.FrameAt(_animLane, _animTimer);
+                var frame = style.FrameAt(_animLane, _animTimer, _animVariant);
                 if (frame != null)
                 {
                 float splashScale = style.Scale;
 
-                Color tint = style.TintFor(_animLane, laneColors[_animLane]) * style.AlphaAt(_animLane, _animTimer);
+                Color tint = style.TintFor(_animLane, laneColors[_animLane]) * style.AlphaAt(_animLane, _animTimer, _animVariant);
                 
                 // Center the splash frame
                 float drawX = previewCx - frame.FrameW * splashScale / 2f + (-frame.OffsetX) * splashScale;

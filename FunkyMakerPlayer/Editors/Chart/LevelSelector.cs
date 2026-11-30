@@ -76,14 +76,21 @@ public class LevelSelector : FunkyMakerPlayer.UI.IDirectScreen
     private static readonly Color ACCENT_CYAN = new(0, 200, 255);
     private static readonly Color ACCENT_GREEN = new(46, 224, 150);
 
-    public LevelSelector(Texture2D pixel, SpriteFont? font, FontRenderer? fontRenderer, bool startCreateModal = false)
+    // Fork (2026-11-29): the Arrow Camera Editor reuses this list with its own title and no "+ NEW CHART".
+    private readonly string _title;
+    private readonly bool _allowCreate;
+
+    public LevelSelector(Texture2D pixel, SpriteFont? font, FontRenderer? fontRenderer, bool startCreateModal = false,
+        string? title = null, bool allowCreate = true)
     {
+        _title = title ?? "CHART EDITOR — SELECT LEVEL";
+        _allowCreate = allowCreate;
         _pixel = pixel;
         _font = font;
         _fontRenderer = fontRenderer;
         _prevKb = LayoutKeyboard.GetState();
         _prevMs = UI.PointerInput.GetState();
-        _createModalOpen = startCreateModal;
+        _createModalOpen = startCreateModal && allowCreate;
         LoadLevelList();
     }
 
@@ -246,7 +253,7 @@ public class LevelSelector : FunkyMakerPlayer.UI.IDirectScreen
         {
             BackPressed = true;
         }
-        else if (clicked && _newChartBtnRect.Contains(ms.Position))
+        else if (clicked && _allowCreate && _newChartBtnRect.Contains(ms.Position))
         {
             OpenCreateModal();
         }
@@ -482,19 +489,22 @@ public class LevelSelector : FunkyMakerPlayer.UI.IDirectScreen
         int newBtnW = UiScale.Px(166, s);
         int refreshW = UiScale.Px(110, s);
         int topGap = UiScale.Px(10, s);
-        _newChartBtnRect = new Rectangle(pad, topY, newBtnW, backH);
-        _refreshBtnRect = new Rectangle(_newChartBtnRect.Right + topGap, topY, refreshW, backH);
+        _newChartBtnRect = _allowCreate ? new Rectangle(pad, topY, newBtnW, backH) : Rectangle.Empty;
+        _refreshBtnRect = _allowCreate
+            ? new Rectangle(_newChartBtnRect.Right + topGap, topY, refreshW, backH)
+            : new Rectangle(pad, topY, refreshW, backH);
         int topBtnFont = UiScale.FontPx(14, s);
-        DrawPillButton(sb, _newChartBtnRect, "+ NEW CHART", new Color(24, 82, 58), Color.White, ACCENT_GREEN, topBtnFont, _prevMs.Position);
+        if (_allowCreate)
+            DrawPillButton(sb, _newChartBtnRect, "+ NEW CHART", new Color(24, 82, 58), Color.White, ACCENT_GREEN, topBtnFont, _prevMs.Position);
         DrawPillButton(sb, _refreshBtnRect, "REFRESH", new Color(36, 34, 52), ACCENT_GOLD, ACCENT_GOLD * 0.7f, topBtnFont, _prevMs.Position);
 
         // Header
-        string title = "CHART EDITOR — SELECT LEVEL";
+        string title = _title;
         int titleSize = UiScale.FontPx(32, s);
         var titleSz = MeasureText(title, titleSize);
         DrawText(sb, title, new Vector2(sw / 2f - titleSz.X / 2f, UiScale.Px(24, s)), ACCENT_GOLD, titleSize);
 
-        string subtitle = $"{_levelPaths.Count} level{(_levelPaths.Count == 1 ? "" : "s")} in mods/levels  |  Create new or open any .FNMM";
+        string subtitle = $"{_levelPaths.Count} level{(_levelPaths.Count == 1 ? "" : "s")} in mods/levels  |  " + (_allowCreate ? "Create new or open any .FNMM" : "Open any .FNMM");
         int subSize = UiScale.FontPx(15, s);
         var subSz = MeasureText(subtitle, subSize);
         DrawText(sb, subtitle, new Vector2(sw / 2f - subSz.X / 2f, UiScale.Px(74, s)), Color.White * 0.55f, subSize);
@@ -511,7 +521,9 @@ public class LevelSelector : FunkyMakerPlayer.UI.IDirectScreen
             DrawRect(sb, _listRect.X, _listRect.Y, _listRect.Width, _listRect.Height, BG_CARD * 0.6f);
             DrawBorder(sb, _listRect, Color.White * 0.1f);
             var msg1 = "No levels yet in mods/levels";
-            var msg2 = "Click '+ NEW CHART' above to create one from scratch, or drop a .FNMM file into Freeplay.";
+            var msg2 = _allowCreate
+                ? "Click '+ NEW CHART' above to create one from scratch, or drop a .FNMM file into Freeplay."
+                : "Drop a .FNMM file into Freeplay to import it.";
             int m1Sz = UiScale.FontPx(22, s);
             int m2Sz = UiScale.FontPx(15, s);
             var m1 = MeasureText(msg1, m1Sz);

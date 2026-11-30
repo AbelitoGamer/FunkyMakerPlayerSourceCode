@@ -6,6 +6,7 @@ public enum EditorType
     Chart,
     Hud,
     Character,
+    ArrowCam,
     Stage,
     Alphabet,
     Sprite,

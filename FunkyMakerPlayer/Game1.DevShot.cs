@@ -15,6 +15,8 @@ namespace FunkyMakerPlayer;
 /// factor (menus get bigger exactly as on a phone; <see cref="UI.PointerInput.IsTouch"/> is true).</item>
 /// <item><c>FMP_OPEN=settings[:tab] | arrows[:xml|fmm] | freeplay | editors | credits | replays | online[:create/browser/settings/top/recent/stats/detail] | modsfolder | folderaccess | importing | imported | notice | level | pause</c>:
 /// screen to open after start (<c>level</c> / <c>pause</c> load <c>FMP_LEVEL</c>; <c>pause</c> pauses 6 s in).</item>
+/// <item><c>FMP_OPEN=arrowcam[:area[:seconds]]</c>: the Arrow Camera Editor on <c>FMP_LEVEL</c>, optionally with
+/// that area (1-based) selected and the playhead at that time.</item>
 /// <item><c>FMP_SHOT=path.png</c> (+ <c>FMP_SHOT_DELAY</c> seconds, default 4): save the window to a
 /// PNG and quit.</item>
 /// </list>
@@ -84,6 +86,20 @@ public partial class Game1
                     _inFreeplay = false;
                     StartLoadingLevel(lvl);
                     _devPauseAt = parts[0] == "pause" ? _devTime + 6f : -1f;
+                }
+                break;
+            case "arrowcam":
+                if (Environment.GetEnvironmentVariable("FMP_LEVEL") is { } acLevel && File.Exists(acLevel))
+                {
+                    _inFreeplay = false;
+                    OpenArrowCamEditor(acLevel);
+                    if (_activeEditor is Editors.ArrowCam.ArrowCamEditor ace)
+                    {
+                        int area = parts.Length > 1 && int.TryParse(parts[1], out int ai) ? ai - 1 : -1;
+                        float at = parts.Length > 2 && float.TryParse(parts[2], System.Globalization.NumberStyles.Float,
+                            System.Globalization.CultureInfo.InvariantCulture, out float sec) ? sec : -1f;
+                        ace.DevSelect(area, at);
+                    }
                 }
                 break;
             case "settings":

@@ -99,6 +99,12 @@ public partial class Game1
             return;
         }
 
+        if (_inEditor && _activeEditor is Editors.ArrowCam.ArrowCamEditor ace)
+        {
+            DiscordRpc.SetEditorHub($"Arrow cameras: {ace.LevelDisplayName}");
+            return;
+        }
+
         if (_inEditorPicker)
         {
             DiscordRpc.SetEditorHub("Choosing an editor");

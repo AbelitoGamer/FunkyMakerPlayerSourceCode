@@ -75,6 +75,14 @@ public class EditorPicker : FunkyMakerPlayer.UI.IDirectScreen
             AccentColor = new Color(178, 102, 255),
             Type = EditorType.Character
         },
+        new()
+        {
+            Name = "ARROW CAMERA EDITOR",
+            Description = "Make the camera follow the pressed arrows: cameras, action packs & events built for you",
+            Badge = "CAM",
+            AccentColor = new Color(255, 170, 60),
+            Type = EditorType.ArrowCam
+        },
     };
 
     private static readonly string[] UPCOMING_TOOLS =

@@ -389,7 +389,7 @@ public static class FnmmLoader
             Console.WriteLine("[FnmmConverter] Old format detected, converting JSONs in-place...");
 
         string dataText = isOldFormat ? FnmmConverter.ConvertData(rawDataText) : rawDataText;
-        level.Data = ParseJson<FnmmData>(dataText);
+        level.Data = ParseKeep<FnmmData>(level, "data.json", dataText);
 
         string? sceneText = TryReadZipText(zip, prefix + "scene.json");
         if (isOldFormat && sceneText != null)
@@ -398,8 +398,8 @@ public static class FnmmLoader
         string? eventsText = isOldFormat
             ? FnmmConverter.ConvertEvents(TryReadZipText(zip, prefix + "evt.json"), rawDataText)
             : TryReadZipText(zip, prefix + "events.json");
-        level.Scene  = sceneText  != null ? ParseJson<FnmmScene> (sceneText)  : new FnmmScene();
-        level.Events = eventsText != null ? ParseJson<FnmmEvents>(eventsText) : new FnmmEvents();
+        level.Scene  = sceneText  != null ? ParseKeep<FnmmScene> (level, "scene.json",  sceneText)  : new FnmmScene();
+        level.Events = eventsText != null ? ParseKeep<FnmmEvents>(level, "events.json", eventsText) : new FnmmEvents();
 
         // Detect if cameras use nested position format {position: {x, y}, scale}
         if (sceneText != null)
@@ -410,7 +410,7 @@ public static class FnmmLoader
         string? metaText = TryReadZipText(zip, prefix + "meta.json");
         if (metaText != null)
         {
-            level.Meta = ParseJson<FnmmMeta>(metaText);
+            level.Meta = ParseKeep<FnmmMeta>(level, "meta.json", metaText);
             if (!string.IsNullOrEmpty(level.Meta.Name))
                 level.LevelName = level.Meta.Name;
         }
@@ -477,7 +477,7 @@ public static class FnmmLoader
             if (isOldFormat)
                 jsonText = FnmmConverter.FixSpriteJson(jsonText);
 
-            var def = ParseJson<FnmmSprite>(jsonText);
+            var def = ParseKeep<FnmmSprite>(level, $"sprites/{sprName}/sprite.json", jsonText);
 
             // Map frames by numeric filename to preserve index alignment
             // (missing files leave a gap filled with empty bytes → dummy texture)
@@ -558,12 +558,12 @@ public static class FnmmLoader
 
         // Every name is matched in any case: Android / Linux file systems are case-sensitive and
         // levels made on Windows can have "Data.json", "Music.ogg", "Sprites/", "0.PNG"...
-        level.Data  = ParseJson<FnmmData>(File.ReadAllText(CaseInsensitivePaths.Find(dir, "data.json")));
+        level.Data  = ParseKeep<FnmmData>(level, "data.json", File.ReadAllText(CaseInsensitivePaths.Find(dir, "data.json")));
 
         string scenePath  = CaseInsensitivePaths.Find(dir, "scene.json");
         string eventsPath = CaseInsensitivePaths.Find(dir, "events.json");
-        level.Scene  = File.Exists(scenePath)  ? ParseJson<FnmmScene> (File.ReadAllText(scenePath))  : new FnmmScene();
-        level.Events = File.Exists(eventsPath) ? ParseJson<FnmmEvents>(File.ReadAllText(eventsPath)) : new FnmmEvents();
+        level.Scene  = File.Exists(scenePath)  ? ParseKeep<FnmmScene> (level, "scene.json",  File.ReadAllText(scenePath))  : new FnmmScene();
+        level.Events = File.Exists(eventsPath) ? ParseKeep<FnmmEvents>(level, "events.json", File.ReadAllText(eventsPath)) : new FnmmEvents();
 
         // Detect if cameras use nested position format {position: {x, y}, scale}
         if (File.Exists(scenePath))
@@ -572,7 +572,7 @@ public static class FnmmLoader
         string metaPath = CaseInsensitivePaths.Find(dir, "meta.json");
         if (File.Exists(metaPath))
         {
-            level.Meta = ParseJson<FnmmMeta>(File.ReadAllText(metaPath));
+            level.Meta = ParseKeep<FnmmMeta>(level, "meta.json", File.ReadAllText(metaPath));
             if (!string.IsNullOrEmpty(level.Meta.Name))
                 level.LevelName = level.Meta.Name;
         }
@@ -603,7 +603,7 @@ public static class FnmmLoader
                 string sprJson = CaseInsensitivePaths.Find(sprDir, "sprite.json");
                 if (!File.Exists(sprJson)) continue;
 
-                var def = ParseJson<FnmmSprite>(File.ReadAllText(sprJson));
+                var def = ParseKeep<FnmmSprite>(level, $"sprites/{sprName}/sprite.json", File.ReadAllText(sprJson));
 
                 // Map frames by their numeric filename so missing files leave gaps
                 // (e.g. if 0.png is missing, index 0 = empty, 1.png → index 1, etc.)
@@ -738,6 +738,15 @@ public static class FnmmLoader
     private static T ParseJson<T>(string json)
         => JsonSerializer.Deserialize<T>(NormalizeJson(json), _json)
            ?? throw new Exception($"Failed to deserialize {typeof(T).Name}");
+
+    /// <summary>ParseJson that also records the file's text in level.SourceJson (see FnmmSaver).</summary>
+    private static T ParseKeep<T>(FnmmLevel level, string key, string json)
+    {
+        string normalized = NormalizeJson(json);
+        level.SourceJson[key] = normalized;
+        return JsonSerializer.Deserialize<T>(normalized, _json)
+               ?? throw new Exception($"Failed to deserialize {typeof(T).Name}");
+    }
 
     /// <summary>
     /// Normalize known key variants before deserialization.

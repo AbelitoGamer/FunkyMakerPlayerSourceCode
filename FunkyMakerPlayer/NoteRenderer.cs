@@ -217,6 +217,7 @@ public class NoteRenderer
     private const float CONFIRM_HOLD_TIME = 0.15f;  // 150ms like FNF official
     private readonly bool[]           _keyHeld     = new bool[LANE_COUNT];  // tracks if key is currently held
     private readonly float[]          _splashTimer = new float[LANE_COUNT];  // note splash effect timer
+    private readonly int[]            _splashVariant = new int[LANE_COUNT];  // animation variant of the current splash
     private readonly float[]          _comboBreakTimer = new float[LANE_COUNT];  // combo break effect timer
     private readonly Texture2D        _pixel;
     private NoteSplashStyle?          _splashStyle;  // null = use programmatic default
@@ -743,7 +744,7 @@ public class NoteRenderer
         
         // Trigger splash effect for Sick! hits (only default if no particles)
         if (isSick && _particleSplash == null)
-            _splashTimer[lane] = SplashLength(lane);
+            StartSplash(lane);
         
         // Note: Particle splash for multiplayer opponent hits would need separate implementation
         // since we can't trigger _pendingSplashLane from here (no Draw() call for opponent)
@@ -2072,11 +2073,12 @@ public class NoteRenderer
         if (_splashStyle == null || _splashStyle.SplashFrames[lane] == null) return;
         
         // Plays at the style's fps; _splashTimer counts down from SplashLength(lane)
+        int variant = _splashVariant[lane];
         float elapsed = SplashLength(lane) - _splashTimer[lane];
-        var frame = _splashStyle.FrameAt(lane, elapsed);
+        var frame = _splashStyle.FrameAt(lane, elapsed, variant);
         if (frame == null) return;
 
-        Color tint = _splashStyle.TintFor(lane, SplashLaneColor(lane)) * (_splashStyle.AlphaAt(lane, elapsed) * alpha);
+        Color tint = _splashStyle.TintFor(lane, SplashLaneColor(lane)) * (_splashStyle.AlphaAt(lane, elapsed, variant) * alpha);
         
         // FNF-style positioning: SAME AS RECEPTOR DRAWING (line 858-859)
         // Center the full frame, then apply NEGATED offset (like receptors do)
@@ -2139,13 +2141,20 @@ public class NoteRenderer
         if (_particleSplash != null)
             _pendingSplashLane = lane;
         else
-            _splashTimer[lane] = SplashLength(lane);
+            StartSplash(lane);
     }
 
-    /// <summary>Splash length for a lane: the texture animation's length, or 0.3 s for the code-drawn one.</summary>
+    /// <summary>Starts a texture/code-drawn splash on a lane, picking a random animation variant.</summary>
+    private void StartSplash(int lane)
+    {
+        _splashVariant[lane] = _splashStyle?.PickVariant(lane) ?? 0;
+        _splashTimer[lane] = SplashLength(lane);
+    }
+
+    /// <summary>Splash length for a lane's current variant: the texture animation's length, or 0.3 s for the code-drawn one.</summary>
     private float SplashLength(int lane)
     {
-        float len = _splashStyle?.Length(lane) ?? 0f;
+        float len = _splashStyle?.Length(lane, _splashVariant[lane]) ?? 0f;
         return len > 0f ? len : 0.3f;
     }
 
