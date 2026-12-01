@@ -138,6 +138,20 @@ public partial class Game1
                     if (parts.Length > 1) _splashMenu.DevOpen(parts[1]);
                 }
                 break;
+            case "countdowns":
+                if (_countdownMenu != null)
+                {
+                    _countdownMenu.Open(GraphicsDevice);
+                    if (parts.Length > 1) _countdownMenu.DevOpen(parts[1]);
+                }
+                break;
+            case "fonts":
+                if (_fontMenu != null)
+                {
+                    _fontMenu.Open(GraphicsDevice);
+                    if (parts.Length > 1) _fontMenu.DevOpen(parts[1]);
+                }
+                break;
             default:
                 _freeplay.DevOpen(parts[0].ToLowerInvariant());
                 break;

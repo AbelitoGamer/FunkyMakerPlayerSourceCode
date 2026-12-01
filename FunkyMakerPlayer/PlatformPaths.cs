@@ -483,7 +483,7 @@ public static class PlatformPaths
 
     private static readonly HashSet<string> SkinImportExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".png", ".xml", ".json", ".ogg", ".wav", ".mp3", ".zip", ".rar"
+        ".png", ".xml", ".json", ".ogg", ".wav", ".mp3", ".zip", ".rar", ".ttf", ".otf"
     };
 
     /// <summary>
