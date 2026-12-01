@@ -285,11 +285,19 @@ public sealed class OsuVideo : IDisposable
             catch (Exception ex) { Console.WriteLine($"[OsuVideo] Decoding stopped: {ex.Message}"); }
             finally
             {
-                if (!token.IsCancellationRequested) session.Ended = true;
+                // Only a cancelled run may free its queue: Stop() already detached it from the game
+                // thread. A run that reached the end of the video is still the current session; the
+                // game thread keeps reading its last frames (and Frames.Count) after this, so
+                // disposing it here crashed gameplay with ObjectDisposedException when the video ended.
+                bool cancelled = token.IsCancellationRequested;
+                if (!cancelled) session.Ended = true;
                 try { stream?.Dispose(); } catch { }
-                while (session.Frames.TryTake(out var leftover)) Recycle(leftover.Pixels);
-                try { session.Cts.Dispose(); } catch { }
-                try { session.Frames.Dispose(); } catch { }
+                if (cancelled)
+                {
+                    try { while (session.Frames.TryTake(out var leftover)) Recycle(leftover.Pixels); } catch { }
+                    try { session.Cts.Dispose(); } catch { }
+                    try { session.Frames.Dispose(); } catch { }
+                }
             }
         }) { IsBackground = true, Name = "osu video" };
         session.ReaderThread = thread;
