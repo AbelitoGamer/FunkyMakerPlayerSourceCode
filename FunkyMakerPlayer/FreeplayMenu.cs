@@ -396,6 +396,7 @@ public partial class FreeplayMenu
         // Open confirmation modal asking whether to play the imported level immediately
         _importModalOpen      = true;
         _modalIsDelete        = false;
+        _modalIsConvert       = false;
         _importModalLevelPath = targetPath;
         _importModalLevelName = targetName;
         _importModalCount     = importedPaths.Count;
@@ -404,13 +405,19 @@ public partial class FreeplayMenu
         ResetInputCooldown();
     }
 
-    /// <summary>Checks whether a file path has a supported Funky Maker level archive extension (.fnmm, .zip, .rar).</summary>
+    /// <summary>
+    /// Funky Maker level archive extensions. .fmp is FMM's new name for .fnmm (same contents);
+    /// .fml is FMM's new level format (atlas sprites, read by <see cref="FmlSprites"/>).
+    /// </summary>
+    public static readonly string[] LevelExtensions = { ".fnmm", ".fmp", ".fml", ".zip", ".rar" };
+
+    /// <summary>Checks whether a file path has a supported Funky Maker level archive extension (<see cref="LevelExtensions"/>).</summary>
     public static bool IsSupportedLevelFile(string filePath)
     {
         if (string.IsNullOrEmpty(filePath)) return false;
-        return filePath.EndsWith(".fnmm", StringComparison.OrdinalIgnoreCase) ||
-               filePath.EndsWith(".zip",  StringComparison.OrdinalIgnoreCase) ||
-               filePath.EndsWith(".rar",  StringComparison.OrdinalIgnoreCase);
+        foreach (var ext in LevelExtensions)
+            if (filePath.EndsWith(ext, StringComparison.OrdinalIgnoreCase)) return true;
+        return false;
     }
 
     public void Refresh()
@@ -425,6 +432,7 @@ public partial class FreeplayMenu
         _allPaths.Clear();
         _allNames.Clear();
         _addedUtc.Clear();
+        _formatCache.Clear();
 
         if (_online == null) Console.WriteLine($"[FreeplayMenu] === REFRESH START ({_tab}) ===");
         // Fork: the online song select lists the room's songs (FreeplayMenu.Online.cs); the
@@ -750,6 +758,15 @@ public partial class FreeplayMenu
             return;
         }
 
+        // Fork: a level is converting to .FML; nothing else until it's done.
+        if (Converting)
+        {
+            PollConvert();
+            _prevKb = kb;
+            _prevMs = mouse;
+            return;
+        }
+
         // ── Import Confirmation Modal ("¿Quieres jugarlo ahora? [SÍ] / [NO]") ──
         if (_importModalOpen)
         {
@@ -777,7 +794,9 @@ public partial class FreeplayMenu
                 if (_modalYesHover)
                 {
                     _importModalOpen = false;
-                    if (_modalIsDelete)
+                    if (_modalIsConvert)
+                        StartConvert();
+                    else if (_modalIsDelete)
                         PerformDelete();
                     else
                     {
@@ -809,7 +828,9 @@ public partial class FreeplayMenu
             else if (mEnter && _importModalSelection == 0)
             {
                 _importModalOpen = false;
-                if (_modalIsDelete)
+                if (_modalIsConvert)
+                    StartConvert();
+                else if (_modalIsDelete)
                     PerformDelete();
                 else
                 {
@@ -1434,6 +1455,16 @@ public partial class FreeplayMenu
 
             int modalW = Math.Clamp((int)(sw * 0.44f), UiScale.Px(420, s), UiScale.Px(680, s));
             int modalH = Math.Clamp((int)(sh * 0.36f), UiScale.Px(240, s), UiScale.Px(380, s));
+            // Convert (fork): a few lines of explanation instead of one question.
+            int lineSize = UiScale.FontPx(17, s);
+            var convertLines = new List<string>();
+            if (_modalIsConvert)
+            {
+                foreach (var para in ConvertModalLines())
+                    convertLines.AddRange(WrapText(para, lineSize, modalW - UiScale.Px(56, s)));
+                modalH = Math.Max(modalH, UiScale.Px(200, s) + convertLines.Count * (int)(MeasureText("Ag", lineSize).Y + UiScale.Px(4, s)));
+                modalH = Math.Min(modalH, sh - UiScale.Px(20, s));
+            }
             int modalX = (sw - modalW) / 2;
             int modalY = (sh - modalH) / 2 - (int)((1f - mAlpha) * UiScale.Px(14, s));
 
@@ -1445,7 +1476,8 @@ public partial class FreeplayMenu
             DrawRect(sb, modalX, modalY, 1, modalH, Color.White * (0.12f * mAlpha));
             DrawRect(sb, modalX + modalW - 1, modalY, 1, modalH, Color.White * (0.12f * mAlpha));
 
-            string headerText = _modalIsDelete ? "BORRAR NIVEL"
+            string headerText = _modalIsConvert ? "CONVERTIR A .FML"
+                : _modalIsDelete ? "BORRAR NIVEL"
                 : _importModalCount > 1
                 ? $"{_importModalCount} NIVELES IMPORTADOS"
                 : "NIVEL IMPORTADO";
@@ -1457,7 +1489,7 @@ public partial class FreeplayMenu
                 new Color(255, 215, 0) * mAlpha, headerSize);
 
             int nameSize = UiScale.FontPx(26, s);
-            string displayLevel = TruncateText(Safe(_modalIsDelete ? _importModalLevelName : $"{_importModalLevelName} importado"), nameSize, modalW - UiScale.Px(48, s));
+            string displayLevel = TruncateText(Safe(_modalIsDelete || _modalIsConvert ? _importModalLevelName : $"{_importModalLevelName} importado"), nameSize, modalW - UiScale.Px(48, s));
             var nameSz = MeasureText(displayLevel, nameSize);
             DrawText(sb, displayLevel,
                 new Vector2(modalX + (modalW - nameSz.X) / 2f, modalY + topOff + headerSz.Y + UiScale.Px(10, s)),
@@ -1469,6 +1501,18 @@ public partial class FreeplayMenu
             int questionSize = UiScale.FontPx(20, s);
             var questionSz = MeasureText(questionText, questionSize);
             float questionY = modalY + topOff + headerSz.Y + UiScale.Px(10, s) + nameSz.Y + UiScale.Px(12, s);
+            if (_modalIsConvert)
+            {
+                float ly = questionY;
+                for (int li = 0; li < convertLines.Count; li++)
+                {
+                    var lsz = MeasureText(convertLines[li], lineSize);
+                    DrawText(sb, convertLines[li], new Vector2(modalX + (modalW - lsz.X) / 2f, ly),
+                        Color.White * (0.9f * mAlpha), lineSize);
+                    ly += lsz.Y + UiScale.Px(4, s);
+                }
+            }
+            else
             DrawText(sb, questionText,
                 new Vector2(modalX + (modalW - questionSz.X) / 2f, questionY),
                 Color.White * (0.9f * mAlpha), questionSize);
@@ -1509,7 +1553,7 @@ public partial class FreeplayMenu
                 DrawRect(sb, yesX, btnY, btnW, btnH, new Color(35, 35, 55) * (0.65f * mAlpha));
                 DrawRect(sb, yesX, btnY, btnW, 1, Color.White * (0.15f * mAlpha));
             }
-            string yesLabel = _modalIsDelete ? "SI, BORRAR" : "SI, JUGAR";
+            string yesLabel = _modalIsConvert ? "SI, CONVERTIR" : _modalIsDelete ? "SI, BORRAR" : "SI, JUGAR";
             var yesSz = MeasureText(yesLabel, btnTextSize);
             DrawText(sb, yesLabel,
                 new Vector2(yesX + (btnW - yesSz.X) / 2f, btnY + (btnH - yesSz.Y) / 2f),
@@ -1538,7 +1582,7 @@ public partial class FreeplayMenu
                 DrawRect(sb, noX, btnY, btnW, btnH, new Color(35, 35, 55) * (0.65f * mAlpha));
                 DrawRect(sb, noX, btnY, btnW, 1, Color.White * (0.15f * mAlpha));
             }
-            string noLabel = _modalIsDelete ? "NO, CANCELAR" : "NO, SOLO ANADIR";
+            string noLabel = _modalIsDelete || _modalIsConvert ? "NO, CANCELAR" : "NO, SOLO ANADIR";
             var noSz = MeasureText(noLabel, btnTextSize);
             DrawText(sb, noLabel,
                 new Vector2(noX + (btnW - noSz.X) / 2f, btnY + (btnH - noSz.Y) / 2f),
@@ -1561,6 +1605,8 @@ public partial class FreeplayMenu
             _modalYesBounds = Rectangle.Empty;
             _modalNoBounds  = Rectangle.Empty;
         }
+
+        DrawConvertProgress(sb, sw, sh, s); // fork: level converting to .FML
 
         // ── Credits overlay (fade in) ─────────────────────────────────────────
         float credAlpha = _creditsAlpha;
@@ -2117,6 +2163,7 @@ public partial class FreeplayMenu
         _importModalLevelName = _names[index];
         _importModalCount     = 1;
         _modalIsDelete        = true;
+        _modalIsConvert       = false;
         _importModalSelection = 1; // default to "NO"
         _importModalAnim      = 0f;
         _importModalOpen      = true;
@@ -2179,8 +2226,8 @@ public partial class FreeplayMenu
             var selectedFiles = PlatformPaths.PickDesktopFiles(
                 OsuTab
                     ? "osu! files (*.osz;*.osk)\0*.osz;*.OSZ;*.osk;*.OSK\0All Files (*.*)\0*.*\0\0"
-                    : "Funky Maker Levels (*.fnmm;*.zip;*.rar)\0*.FNMM;*.fnmm;*.ZIP;*.zip;*.RAR;*.rar\0osu! files (*.osz;*.osk)\0*.osz;*.osk\0All Files (*.*)\0*.*\0\0",
-                OsuTab ? "Select osu!mania beatmap sets (.OSZ) or skins (.OSK)" : "Select Funky Maker Level (.FNMM, .ZIP, .RAR)",
+                    : "Funky Maker Levels (*.fmp;*.fml;*.fnmm;*.zip;*.rar)\0*.FMP;*.fmp;*.FML;*.fml;*.FNMM;*.fnmm;*.ZIP;*.zip;*.RAR;*.rar\0osu! files (*.osz;*.osk)\0*.osz;*.osk\0All Files (*.*)\0*.*\0\0",
+                OsuTab ? "Select osu!mania beatmap sets (.OSZ) or skins (.OSK)" : "Select Funky Maker Level (.FMP, .FML, .FNMM, .ZIP, .RAR)",
                 allowMultiSelect: true);
 
             var imported = new List<string>();

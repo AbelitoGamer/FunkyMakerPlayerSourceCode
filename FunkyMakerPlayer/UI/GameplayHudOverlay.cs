@@ -168,6 +168,8 @@ public static class GameplayHudOverlay
 
             if (Game1.ShowFpsCounter)
                 DrawFpsCounter(spriteBatch, font, pixel, sw, songInfoPos, hudSettings.SongInfoVisible, lastDt, vsyncEnabled);
+            if (LevelMemoryText != null)
+                DrawLevelMemory(spriteBatch, font, pixel, sw, songInfoPos, hudSettings.SongInfoVisible, Game1.ShowFpsCounter);
 
             if (hudSettings.StatusInfoVisible)
             {
@@ -534,6 +536,37 @@ public static class GameplayHudOverlay
         string fpsText = ErrorOverlay.Safe($"FPS: {fps:F0}  {(vsyncEnabled ? "VSYNC" : "UNCAPPED")}");
         spriteBatch.DrawUiString(font, fpsText, fpsPos + new Vector2(2, 2), Color.Black * 0.6f);
         spriteBatch.DrawUiString(font, fpsText, fpsPos, Color.White * 0.7f);
+#endif
+    }
+
+    /// <summary>(fork) Set by Game1 each frame when "Level Memory" is on: the line under the FPS counter.</summary>
+    public static string? LevelMemoryText;
+
+    /// <summary>(fork) The level's memory use, styled and placed like the FPS counter, one line below it.</summary>
+    private static void DrawLevelMemory(
+        SpriteBatch spriteBatch,
+        SpriteFont font,
+        Texture2D? pixel,
+        int sw,
+        Vector2 songInfoPos,
+        bool songInfoVisible,
+        bool fpsShown)
+    {
+        string text = ErrorOverlay.Safe(LevelMemoryText ?? "");
+#if ANDROID
+        Vector2 textSize = font.MeasureUi(text);
+        float y = 20 + (fpsShown ? font.MeasureUi("FPS").Y + 14 : 0);
+        Vector2 pos = new Vector2(sw - textSize.X - 20, y);
+        if (pixel != null)
+            spriteBatch.Draw(pixel, new Rectangle((int)(pos.X - 8), (int)(pos.Y - 4), (int)(textSize.X + 16), (int)(textSize.Y + 8)), Color.Black * 0.7f);
+        spriteBatch.DrawUiString(font, text, pos + new Vector2(2, 2), Color.Black * 0.8f);
+        spriteBatch.DrawUiString(font, text, pos, Color.White * 0.85f);
+#else
+        float y = songInfoVisible ? songInfoPos.Y + 28 : songInfoPos.Y;
+        if (fpsShown) y += 28;
+        Vector2 pos = new Vector2(songInfoPos.X, y);
+        spriteBatch.DrawUiString(font, text, pos + new Vector2(2, 2), Color.Black * 0.6f);
+        spriteBatch.DrawUiString(font, text, pos, Color.White * 0.7f);
 #endif
     }
 

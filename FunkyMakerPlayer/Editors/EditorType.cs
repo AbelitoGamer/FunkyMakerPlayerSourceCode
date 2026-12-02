@@ -7,6 +7,7 @@ public enum EditorType
     Hud,
     Character,
     ArrowCam,
+    Tools,      // Editor Hub folder card (opens the TOOLS sub-page), never opened as an editor
     Stage,
     Alphabet,
     Sprite,

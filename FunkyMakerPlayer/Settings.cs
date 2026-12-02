@@ -51,6 +51,8 @@ public static class Settings
         public bool   TimerForceTop    { get; set; } = false;         // Ignore downscroll (only for Top/Left/Middle/Right/Strumline presets)
         public bool  ShowDebugInfo     { get; set; } = false;
         public bool  ShowFpsCounter    { get; set; } = false;
+        /// <summary>(fork) Level memory use under the FPS counter (VRAM, level RAM, process RAM).</summary>
+        public bool  ShowLevelMemory   { get; set; } = false;
         /// <summary>(fork) Render gameplay at the window's resolution (true) or the classic fixed 720p (false).</summary>
         public bool  NativeRenderResolution { get; set; } = true;
         public bool  Midlescroll      { get; set; } = false;
@@ -175,6 +177,7 @@ public static class Settings
             Game1.TimerForceTop            = d.TimerForceTop;
             Game1.ShowDebugInfo            = d.ShowDebugInfo;
             Game1.ShowFpsCounter           = d.ShowFpsCounter;
+            Game1.ShowLevelMemory          = d.ShowLevelMemory;
             Game1.NativeRenderResolution   = d.NativeRenderResolution;
             Game1.MasterVolume             = Math.Clamp(d.MasterVolume ?? d.MusicVolume ?? 0.5f, 0f, 1f);
             Game1.SongVolume               = Math.Clamp(d.SongVolume, 0f, 1f);
@@ -253,6 +256,7 @@ public static class Settings
                 TimerForceTop    = Game1.TimerForceTop,
                 ShowDebugInfo    = Game1.ShowDebugInfo,
                 ShowFpsCounter   = Game1.ShowFpsCounter,
+                ShowLevelMemory  = Game1.ShowLevelMemory,
                 NativeRenderResolution = Game1.NativeRenderResolution,
                 MasterVolume     = Game1.MasterVolume,
                 SongVolume       = Game1.SongVolume,

@@ -8,6 +8,7 @@ namespace FunkyMakerPlayer.Editors;
 
 /// <summary>
 /// Editor Hub — choose between creating a new chart, editing an existing chart, or editing HUD layout.
+/// The TOOLS card opens a sub-page with helpers that build things into an existing level (Arrow Camera Editor).
 /// Supports both intuitive Up/Down keyboard navigation and full mouse hover/click.
 /// </summary>
 public class EditorPicker : FunkyMakerPlayer.UI.IDirectScreen
@@ -20,7 +21,7 @@ public class EditorPicker : FunkyMakerPlayer.UI.IDirectScreen
     private int _hoveredCard = -1;
     private bool _backHovered = false;
     private Rectangle _backBtnBounds = Rectangle.Empty;
-    private readonly Rectangle[] _cardBounds;
+    private Rectangle[] _cardBounds;
 
     private KeyboardState _prevKb;
     private MouseState _prevMouse;
@@ -31,6 +32,8 @@ public class EditorPicker : FunkyMakerPlayer.UI.IDirectScreen
     public bool BackPressed { get; private set; }
     public bool EditorChosen { get; private set; }
     public EditorType ChosenEditor { get; private set; }
+    /// <summary>True while the TOOLS sub-page is shown (ESC there goes back to the main page).</summary>
+    public bool InTools { get; private set; }
 
     private struct EditorCard
     {
@@ -41,7 +44,9 @@ public class EditorPicker : FunkyMakerPlayer.UI.IDirectScreen
         public EditorType Type;
     }
 
-    private readonly EditorCard[] _cards =
+    private EditorCard[] _cards => InTools ? ToolCards : MainCards;
+
+    private static readonly EditorCard[] MainCards =
     {
         new()
         {
@@ -77,6 +82,18 @@ public class EditorPicker : FunkyMakerPlayer.UI.IDirectScreen
         },
         new()
         {
+            Name = "TOOLS",
+            Description = "Helpers that build things into an existing .FNMM level for you",
+            Badge = "TOOLS",
+            AccentColor = new Color(255, 170, 60),
+            Type = EditorType.Tools
+        },
+    };
+
+    private static readonly EditorCard[] ToolCards =
+    {
+        new()
+        {
             Name = "ARROW CAMERA EDITOR",
             Description = "Make the camera follow the pressed arrows: cameras, action packs & events built for you",
             Badge = "CAM",
@@ -90,11 +107,12 @@ public class EditorPicker : FunkyMakerPlayer.UI.IDirectScreen
         "Stage Editor", "Events Editor", "Sprite Editor"
     };
 
-    public EditorPicker(Texture2D pixel, SpriteFont? font, FontRenderer? fontRenderer)
+    public EditorPicker(Texture2D pixel, SpriteFont? font, FontRenderer? fontRenderer, bool startInTools = false)
     {
         _pixel = pixel;
         _font = font;
         _fontRenderer = fontRenderer;
+        InTools = startInTools;
         _cardBounds = new Rectangle[_cards.Length];
         _prevKb = LayoutKeyboard.GetState();
         _prevMouse = UI.PointerInput.GetState();
@@ -173,7 +191,8 @@ public class EditorPicker : FunkyMakerPlayer.UI.IDirectScreen
 
         if (clicked && _backHovered)
         {
-            BackPressed = true;
+            if (InTools) SetPage(false);
+            else BackPressed = true;
         }
         else if (clicked && _hoveredCard >= 0)
         {
@@ -184,6 +203,10 @@ public class EditorPicker : FunkyMakerPlayer.UI.IDirectScreen
         {
             SelectCurrentCard();
         }
+        else if (esc && InTools)
+        {
+            SetPage(false);
+        }
         else if (esc || seven)
         {
             BackPressed = true;
@@ -193,8 +216,25 @@ public class EditorPicker : FunkyMakerPlayer.UI.IDirectScreen
         _prevMouse = ms;
     }
 
+    /// <summary>Switches between the main page and the TOOLS sub-page.</summary>
+    private void SetPage(bool tools)
+    {
+        InTools = tools;
+        _cardBounds = new Rectangle[_cards.Length];
+        _selected = tools ? 0 : Math.Max(0, Array.FindIndex(MainCards, c => c.Type == EditorType.Tools));
+        _hoveredCard = -1;
+        _inputCooldown = Math.Max(_inputCooldown, 0.08f);
+        Console.WriteLine($"[EditorPicker] Page: {(tools ? "Tools" : "Main")}");
+    }
+
     private void SelectCurrentCard()
     {
+        if (_cards[_selected].Type == EditorType.Tools)
+        {
+            UI.UiSfx.Play(UI.UiSound.EditorSelect);
+            SetPage(true);
+            return;
+        }
         EditorChosen = true;
         ChosenEditor = _cards[_selected].Type;
         UI.UiSfx.Play(UI.UiSound.EditorSelect);
@@ -226,7 +266,7 @@ public class EditorPicker : FunkyMakerPlayer.UI.IDirectScreen
             Color.White * (_backHovered ? 1f : 0.85f), backTextSize);
 
         // Header
-        string title = "EDITOR HUB";
+        string title = InTools ? "TOOLS" : "EDITOR HUB";
         int titleSize = UiScale.FontPx(46, s);
         var titleSz = MeasureText(title, titleSize);
         float titleX = sw / 2f - titleSz.X / 2f;
@@ -239,7 +279,9 @@ public class EditorPicker : FunkyMakerPlayer.UI.IDirectScreen
         int lineW = Math.Clamp((int)(sw * 0.18f), UiScale.Px(140, s), UiScale.Px(280, s));
         DrawRect(sb, sw / 2 - lineW / 2, lineY, lineW, UiScale.Px(3, s, 2), new Color(255, 68, 136) * 0.7f);
 
-        string subtitle = "Build new charts from scratch or polish existing .FNMM levels";
+        string subtitle = InTools
+            ? "Helpers that generate content into an existing .FNMM level"
+            : "Build new charts from scratch or polish existing .FNMM levels";
         int subSize = UiScale.FontPx(17, s);
         var subSz = MeasureText(subtitle, subSize);
         float subY = lineY + UiScale.Px(12, s);
@@ -303,7 +345,8 @@ public class EditorPicker : FunkyMakerPlayer.UI.IDirectScreen
             int nameSize = Math.Clamp((int)(cardH * 0.28f), UiScale.FontPx(18, s), UiScale.FontPx(28, s));
             int descSize = Math.Clamp((int)(cardH * 0.17f), UiScale.FontPx(12, s), UiScale.FontPx(17, s));
             int textMaxW = r.Right - textX - UiScale.Px(40, s);
-            if (UI.PointerInput.IsTouch && card.Type != EditorType.Character)
+            bool pcOnly = UI.PointerInput.IsTouch && card.Type is not (EditorType.Character or EditorType.Tools);
+            if (pcOnly)
                 textMaxW -= UiScale.Px(110, s); // room for the "PC ONLY" tag
             while (nameSize > 10 && MeasureText(card.Name, nameSize).X > textMaxW) nameSize--;
             while (descSize > 9 && MeasureText(card.Description, descSize).X > textMaxW) descSize--;
@@ -314,7 +357,7 @@ public class EditorPicker : FunkyMakerPlayer.UI.IDirectScreen
 
             DrawText(sb, card.Name, new Vector2(textX, textTop), selected ? Color.White : Color.White * 0.88f, nameSize);
             DrawText(sb, card.Description, new Vector2(textX, textTop + nameSz.Y + textGap), Color.White * (selected ? 0.68f : 0.45f), descSize);
-            if (UI.PointerInput.IsTouch && card.Type != EditorType.Character)
+            if (pcOnly)
             {
                 // Phones: not available yet (Game1.BlockEditorOnMobile)
                 int wipFont = UiScale.FontPx(13, s);
@@ -336,7 +379,21 @@ public class EditorPicker : FunkyMakerPlayer.UI.IDirectScreen
             }
         }
 
-        // Upcoming / roadmap tools strip (non-interactive informational pills)
+        // Upcoming / roadmap tools strip (non-interactive informational pills; main page only)
+        if (!InTools) DrawUpcoming(sb, s, sw, sh);
+
+        string hint = UI.PointerInput.IsTouch
+            ? (InTools ? "Tap a tool to open it  |  Back gesture: Editor Hub" : "Tap a tool to open it  |  Back gesture: return")
+            : InTools
+                ? $"UP/DOWN or MOUSE: Navigate  |  ENTER or CLICK: Open  |  ESC: Editor Hub  |  {Controls.Hint(HotkeyAction.OpenChartEditor)}: Leave"
+                : $"UP/DOWN or MOUSE: Navigate  |  ENTER or CLICK: Open  |  ESC / {Controls.Hint(HotkeyAction.OpenChartEditor)}: Back";
+        int hintSize = UiScale.FontPx(15, s);
+        var hintSz = MeasureText(hint, hintSize);
+        DrawText(sb, hint, new Vector2(sw / 2f - hintSz.X / 2f, sh - UiScale.Px(34, s)), Color.White * 0.42f, hintSize);
+    }
+
+    private void DrawUpcoming(SpriteBatch sb, float s, int sw, int sh)
+    {
         string upcomingLbl = "UPCOMING TOOLS:";
         int upFont = UiScale.FontPx(12, s);
         int pillH = UiScale.Px(24, s);
@@ -361,13 +418,6 @@ public class EditorPicker : FunkyMakerPlayer.UI.IDirectScreen
             DrawText(sb, t, new Vector2(rx + pillPad / 2f, pillY + (pillH - tm.Y) / 2f), Color.White * 0.38f, upFont);
             rx += pw + pillGap;
         }
-
-        string hint = UI.PointerInput.IsTouch
-            ? "Tap a tool to open it  |  Back gesture: return"
-            : $"UP/DOWN or MOUSE: Navigate  |  ENTER or CLICK: Open  |  ESC / {Controls.Hint(HotkeyAction.OpenChartEditor)}: Back";
-        int hintSize = UiScale.FontPx(15, s);
-        var hintSz = MeasureText(hint, hintSize);
-        DrawText(sb, hint, new Vector2(sw / 2f - hintSz.X / 2f, sh - UiScale.Px(34, s)), Color.White * 0.42f, hintSize);
     }
 
     private void DrawRect(SpriteBatch sb, int x, int y, int w, int h, Color color) =>

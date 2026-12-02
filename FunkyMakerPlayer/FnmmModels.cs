@@ -516,4 +516,23 @@ public class FnmmLevel
     public byte[]? BackgroundImage { get; set; }
     /// <summary>Fork (osu! levels): scroll speed changes, hitsounds, storyboard, video, beatmap skin.</summary>
     public Osu.OsuLevelExtras? OsuExtras { get; set; }
+
+    /// <summary>
+    /// .FML levels: the atlas the sprites come from. Those sprites have empty strips in <see cref="Sprites"/>
+    /// and the renderer draws them straight from the pages; <see cref="EnsureSpriteStrips"/> turns the level
+    /// into a current-format one for whatever needs the strips (editors, saving, importing a character).
+    /// </summary>
+    public FmlSprites? Fml { get; set; }
+
+    /// <summary>Builds the strips of the sprites that still come from the .FML atlas (no-op otherwise).</summary>
+    public void EnsureSpriteStrips()
+    {
+        var fml = Fml;
+        if (fml == null) return;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        if (!fml.FillStrips(Sprites))
+            Console.WriteLine("[FmlSprites] Strips requested after the pages were released; sprites stay empty");
+        Fml = null;
+        Console.WriteLine($"[FmlSprites] Atlas expanded to strips in {sw.ElapsedMilliseconds} ms");
+    }
 }

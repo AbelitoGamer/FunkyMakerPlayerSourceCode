@@ -118,6 +118,35 @@ public static class FnmmSceneRenderer
         Action? onRenderTick = null,
         bool releaseSourceBytes = false)
     {
+        // .FML levels: sprites still coming from the atlas are drawn straight from its pages (below);
+        // everything else (current-format levels, a custom character added to an .FML level) as before.
+        var fml = level.Fml;
+        HashSet<string>? atlasSprites = null;
+        if (fml != null)
+        {
+            atlasSprites = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, (_, frames)) in level.Sprites)
+                if (fml.Owns(name, frames)) atlasSprites.Add(name);
+            if (atlasSprites.Count == 0) atlasSprites = null;
+        }
+
+        var texCache = LoadLevelTexturesCore(gd, level, maxTexSize, persistentCache, onProgress, onRenderTick,
+            releaseSourceBytes, atlasSprites);
+        if (atlasSprites != null)
+            LoadFmlAtlasTextures(gd, level, fml!, atlasSprites, maxTexSize, persistentCache, onProgress, onRenderTick, texCache);
+        return texCache;
+    }
+
+    private static Dictionary<string, List<Texture2D>> LoadLevelTexturesCore(
+        GraphicsDevice gd,
+        FnmmLevel level,
+        int maxTexSize,
+        Dictionary<string, Dictionary<int, SpriteTextureCacheEntry>>? persistentCache,
+        Action<float, string>? onProgress,
+        Action? onRenderTick,
+        bool releaseSourceBytes,
+        HashSet<string>? skip)
+    {
         LastFailedTextures = 0;
         LastTextureError = null;
         if (!Environment.Is64BitProcess)
@@ -181,6 +210,7 @@ public static class FnmmSceneRenderer
 
         foreach (var (preName, (preDef, preFrames)) in level.Sprites)
         {
+            if (skip != null && skip.Contains(preName)) continue;
             if (persistentCache != null &&
                 persistentCache.TryGetValue(preName, out var preCache) &&
                 preCache.Count == preFrames.Count &&
@@ -231,7 +261,7 @@ public static class FnmmSceneRenderer
             return LoadLevelTexturesParallel(
                 gd, level, maxTexSize, persistentCache, onProgress, onRenderTick, releaseSourceBytes,
                 spriteUsage, levelVramBudget, stripVramBudget, minAdaptiveScale, gcCompactThreshold,
-                hasLevelBudget, packLosslessUnderBudget, totalLevelRawBytes, remainingCappedRawBytes, usedVramBytes);
+                hasLevelBudget, packLosslessUnderBudget, totalLevelRawBytes, remainingCappedRawBytes, usedVramBytes, skip);
         }
 #endif
 
@@ -244,6 +274,7 @@ public static class FnmmSceneRenderer
 
         foreach (var (name, (def, frames)) in level.Sprites)
         {
+            if (skip != null && skip.Contains(name)) { spriteIndex++; continue; }
             if (totalSprites > 0)
             {
                 float progress = (spriteIndex / (float)totalSprites) * 0.8f;
@@ -605,6 +636,215 @@ public static class FnmmSceneRenderer
         return texCache;
     }
 
+    /// <summary>Persistent-cache key of the .FML atlas pages (one entry per page). Not a sprite name.</summary>
+    public const string FmlPagesCacheKey = "\u0001fml-pages";
+
+    /// <summary>
+    /// .FML levels: uploads every atlas page once (shared by all its sprites) and points each animation at
+    /// its frames in the pages (<see cref="SpriteAnimData.UsesPackedAtlas"/>), with no strips in between.
+    /// Pages bigger than the GPU allows, or a level over the VRAM budget (phones), are scaled down as a
+    /// whole and drawn back at full size through <see cref="SpriteAnimData.DownscaleCompensation"/>.
+    /// </summary>
+    private static void LoadFmlAtlasTextures(
+        GraphicsDevice gd,
+        FnmmLevel level,
+        FmlSprites fml,
+        HashSet<string> spriteNames,
+        int maxTexSize,
+        Dictionary<string, Dictionary<int, SpriteTextureCacheEntry>>? persistentCache,
+        Action<float, string>? onProgress,
+        Action? onRenderTick,
+        Dictionary<string, List<Texture2D>> texCache)
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        if (!Environment.Is64BitProcess)
+            maxTexSize = Math.Min(maxTexSize, 4096);
+        int pageCount = fml.PageCount;
+
+        Dictionary<int, SpriteTextureCacheEntry>? pageCache = null;
+        if (persistentCache != null && !persistentCache.TryGetValue(FmlPagesCacheKey, out pageCache))
+            persistentCache[FmlPagesCacheKey] = pageCache = new Dictionary<int, SpriteTextureCacheEntry>();
+
+        var pages = new List<Texture2D>(pageCount);
+        float scale = 1f;
+        bool reused = pageCache != null && pageCount > 0 && pageCache.Count == pageCount &&
+                      pageCache.Values.All(e => e.Textures.Count == 1 && e.Textures[0] is { IsDisposed: false });
+        if (reused)
+        {
+            for (int i = 0; i < pageCount; i++) pages.Add(pageCache![i].Textures[0]);
+            float dc = pageCache![0].DownscaleCompensation;
+            scale = dc > 0f ? 1f / dc : 1f;
+        }
+        else
+        {
+            // One scale for the whole atlas: a frame may use regions of several pages.
+            long raw = 0;
+            for (int i = 0; i < pageCount; i++)
+            {
+                if (!TryReadPngHeaderDimensions(fml.GetPageBytes(i) ?? Array.Empty<byte>(), out int pw, out int ph)) continue;
+                raw += (long)pw * ph * 4L;
+                int side = Math.Max(pw, ph);
+                if (side > maxTexSize) scale = Math.Min(scale, maxTexSize / (float)side);
+            }
+            var (budget, minScale) = QueryLevelVramBudget();
+            if (budget < long.MaxValue && raw * (double)scale * scale > budget)
+                scale = Math.Min(scale, Math.Max(minScale, (float)Math.Sqrt(budget / (double)raw)));
+            if (scale < 1f)
+                Console.WriteLine($"[FmlAtlas] Pages scaled to {scale:0.###} (raw {raw / (1024f * 1024f):0.#}MB, max texture {maxTexSize}px)");
+
+            // Decode a few pages at once (CPU), upload them on this thread. Few at a time: a 4096² page is 64MB decoded.
+#if BLAZORGL
+            int batch = 1;
+#else
+            int batch = Environment.Is64BitProcess ? Math.Clamp(Environment.ProcessorCount, 1, 4) : 1;
+#endif
+            for (int start = 0; start < pageCount; start += batch)
+            {
+                int n = Math.Min(batch, pageCount - start);
+                var decoded = new (Color[] Pixels, int W, int H)?[n];
+                void Decode(int k)
+                {
+                    byte[]? bytes = fml.GetPageBytes(start + k);
+                    if (bytes == null) return;
+                    try { decoded[k] = DecodeAtlasPage(bytes, scale); }
+                    catch (Exception ex)
+                    {
+                        NoteTextureFailure(ex);
+                        Console.WriteLine($"[FmlAtlas] Page {start + k} could not be decoded: {ex.Message}");
+                    }
+                }
+#if BLAZORGL
+                for (int k = 0; k < n; k++) Decode(k);
+#else
+                if (n == 1) Decode(0); else Parallel.For(0, n, Decode);
+#endif
+                for (int k = 0; k < n; k++)
+                {
+                    Texture2D? tex = null;
+                    if (decoded[k] is { } d)
+                    {
+                        tex = new Texture2D(gd, d.W, d.H, false, SurfaceFormat.Color);
+                        try { tex.SetData(d.Pixels); }
+                        catch (Exception ex)
+                        {
+                            tex.Dispose();
+                            tex = null;
+                            NoteTextureFailure(ex);
+                            Console.WriteLine($"[FmlAtlas] Page {start + k} upload failed {d.W}x{d.H}: {ex.Message}");
+                        }
+                        decoded[k] = null;
+                    }
+                    // A missing page still gets a texture, so indices hold and the cache stays complete.
+                    if (tex == null)
+                    {
+                        tex = new Texture2D(gd, 1, 1, false, SurfaceFormat.Color);
+                        tex.SetData(new[] { Color.Transparent });
+                    }
+                    pages.Add(tex);
+                }
+                onProgress?.Invoke(0.8f * (start + n) / pageCount, $"Uploading atlas pages... ({start + n}/{pageCount})");
+                onRenderTick?.Invoke();
+            }
+
+            if (pageCache != null)
+            {
+                foreach (var e in pageCache.Values)
+                    foreach (var t in e.Textures)
+                        if (t != null && !pages.Contains(t)) t.Dispose(); // stale pages of an earlier load
+                pageCache.Clear();
+                for (int i = 0; i < pages.Count; i++)
+                {
+                    var entry = new SpriteTextureCacheEntry { DownscaleCompensation = 1f / scale };
+                    entry.Textures.Add(pages[i]);
+                    pageCache[i] = entry;
+                }
+            }
+        }
+
+        // Frames: rectangles in the pages (cheap, rebuilt every load from the manifest).
+        float comp = 1f / scale;
+        int anims = 0;
+        foreach (var name in spriteNames)
+        {
+            if (!level.Sprites.TryGetValue(name, out var spr)) continue;
+            for (int a = 0; a < spr.Def.Data.Count; a++)
+            {
+                var rects = fml.BuildFrameRects(name, a);
+                if (scale < 1f)
+                    for (int r = 0; r < rects.Count; r++) rects[r] = ScaleFrameRect(rects[r], scale);
+                var d = spr.Def.Data[a];
+                d.UsesPackedAtlas = true;
+                d.AtlasFrameRects = rects;
+                d.SplitOffset = 0;
+                d.TextureIndex = -1;
+                d.ChunkFrames = 0;
+                d.FrameWidth = 0;
+                d.DownscaleCompensation = comp;
+                anims++;
+            }
+            texCache[name] = pages; // the same list for every sprite of the atlas
+        }
+
+        long vram = pages.Sum(t => (long)t.Width * t.Height * 4L);
+        Console.WriteLine($"[FmlAtlas] {spriteNames.Count} sprite(s), {anims} animation(s) on {pages.Count} page(s), " +
+                          $"gpu={vram / (1024f * 1024f):0.#}MB{(reused ? " (pages reused from cache)" : "")} in {sw.ElapsedMilliseconds} ms");
+    }
+
+    private static (Color[] Pixels, int W, int H) DecodeAtlasPage(byte[] png, float scale)
+    {
+        using var ms = new MemoryStream(png, writable: false);
+        var options = new SixLabors.ImageSharp.Formats.DecoderOptions { SkipMetadata = true };
+        using var img = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgba32>(options, ms);
+        if (scale < 1f)
+        {
+            int nw = Math.Max(1, (int)MathF.Round(img.Width * scale));
+            int nh = Math.Max(1, (int)MathF.Round(img.Height * scale));
+            img.Mutate(ctx => ctx.Resize(nw, nh));
+        }
+        int w = img.Width, h = img.Height;
+        var pixels = new Color[w * h];
+        img.ProcessPixelRows(acc =>
+        {
+            for (int y = 0; y < h; y++)
+            {
+                var row = acc.GetRowSpan(y);
+                int b = y * w;
+                for (int x = 0; x < w; x++)
+                {
+                    var p = row[x];
+                    pixels[b + x] = Color.FromNonPremultiplied(p.R, p.G, p.B, p.A);
+                }
+            }
+        });
+        return (pixels, w, h);
+    }
+
+    private static AtlasPacker.FrameRect ScaleFrameRect(AtlasPacker.FrameRect r, float s)
+    {
+        if (r.IsEmpty)
+            return new AtlasPacker.FrameRect(0, 0, 0, 0, r.AtlasIndex, 0, 0,
+                Math.Max(1, (int)MathF.Round(r.OrigWidth * s)), Math.Max(1, (int)MathF.Round(r.OrigHeight * s)));
+        int x0 = (int)MathF.Floor(r.X * s), y0 = (int)MathF.Floor(r.Y * s);
+        int x1 = (int)MathF.Ceiling((r.X + r.Width) * s), y1 = (int)MathF.Ceiling((r.Y + r.Height) * s);
+        return new AtlasPacker.FrameRect(x0, y0, Math.Max(1, x1 - x0), Math.Max(1, y1 - y0), r.AtlasIndex,
+            (int)MathF.Round(r.TrimX * s), (int)MathF.Round(r.TrimY * s),
+            Math.Max(1, (int)MathF.Round(r.OrigWidth * s)), Math.Max(1, (int)MathF.Round(r.OrigHeight * s)));
+    }
+
+    /// <summary>The level's VRAM budget and the smallest scale allowed to meet it (unlimited on 64-bit PCs).</summary>
+    private static (long Budget, float MinScale) QueryLevelVramBudget()
+    {
+#if ANDROID
+        var snap = Platforms.Android.AndroidMemoryBudget.Query();
+        return (snap.LevelVramBudgetBytes, snap.MinAdaptiveScale);
+#elif !BLAZORGL
+        var snap = DesktopMemoryBudget.Query(allowGlProbe: false);
+        return (snap.LevelVramBudgetBytes, snap.MinAdaptiveScale);
+#else
+        return (AtlasPacker.GetDefaultLevelVramBudgetBytes(), AtlasPacker.GetMinAdaptiveScale());
+#endif
+    }
+
     private static long EstimateLosslessVramBytes(long rawBytes, int declaredFrameCount, long stripVramBudget)
     {
         // Multi-frame FNF strips typically shrink by ~55-75% after lossless transparent-margin trimming
@@ -713,7 +953,8 @@ public static class FnmmSceneRenderer
         bool packLosslessUnderBudget,
         long totalLevelRawBytes,
         long initialRemainingCappedRawBytes,
-        long initialUsedVramBytes)
+        long initialUsedVramBytes,
+        HashSet<string>? skip)
     {
         const long SMALL_SPRITE_EXEMPT_BYTES = 256L * 1024;
         const long GIANT_STRIP_BYTES = 48L * 1024 * 1024;
@@ -730,6 +971,7 @@ public static class FnmmSceneRenderer
         // Pass 1 (main thread): satisfy cache hits and enqueue uncached frame jobs.
         foreach (var (name, (def, frames)) in level.Sprites)
         {
+            if (skip != null && skip.Contains(name)) continue;
             Dictionary<int, SpriteTextureCacheEntry>? spriteCache = null;
             if (persistentCache != null)
             {
@@ -1718,6 +1960,7 @@ public static class FnmmSceneRenderer
                 ? new Dictionary<string, byte[]>(source.LooseImages, StringComparer.OrdinalIgnoreCase)
                 : new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase),
             MusicData = cloneNotesAndLooseData ? source.MusicData : null,
+            Fml = source.Fml, // read-only atlas; the cloned sprites share its frame lists, so they still draw from it
         };
 
         foreach (var cam in source.Scene.Cameras)

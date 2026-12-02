@@ -107,7 +107,7 @@ public partial class Game1
 
         if (_inEditorPicker)
         {
-            DiscordRpc.SetEditorHub("Choosing an editor");
+            DiscordRpc.SetEditorHub(_editorPicker?.InTools == true ? "Choosing a tool" : "Choosing an editor");
             return;
         }
 

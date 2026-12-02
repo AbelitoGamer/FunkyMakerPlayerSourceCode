@@ -286,6 +286,19 @@ public sealed class FreeplayData
         if (removed) Save();
     }
 
+    /// <summary>A level now lives at another path (fork: converted to .FML): its record goes with it.</summary>
+    public void MoveLevel(string oldPath, string newPath)
+    {
+        string from = KeyFor(oldPath), to = KeyFor(newPath);
+        if (from == to) return;
+        lock (_lock)
+        {
+            if (Levels.Remove(from, out var r)) Levels[to] = r;
+            if (LastSelected == from) LastSelected = to;
+        }
+        Save();
+    }
+
     /// <summary>Forgets a deleted level.</summary>
     public void Forget(string levelPath)
     {

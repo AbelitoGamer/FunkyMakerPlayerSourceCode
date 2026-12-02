@@ -32,11 +32,13 @@ public partial class FreeplayMenu
         public Color[] Pixels = Array.Empty<Color>();
         public Texture2D? Texture;
         public long LastUsedFrame;
+        /// <summary>The image as PNG, only until it is written to <see cref="LevelIconCache"/>.</summary>
+        public byte[]? Png;
     }
 
     private sealed class LevelIcons
     {
-        public DateTime Stamp;
+        public string Stamp = "";
         public IconImage? Opponent, Player;
         /// <summary>osu! songs: the background at 16:9, used as the row banner.</summary>
         public IconImage? Banner;
@@ -83,25 +85,58 @@ public partial class FreeplayMenu
 
     private static LevelIcons LoadIcons(string path)
     {
-        var result = new LevelIcons { Stamp = LevelStamp(path) };
+        string stamp = LevelIconCache.Stamp(path);
+        var result = new LevelIcons { Stamp = stamp };
+
+        // On-disk cache first: the level isn't opened at all (an .FML would decode an atlas page).
+        if (LevelIconCache.TryLoad(path, stamp) is { } cached)
+        {
+            result.Opponent = FromPng(cached[0]);
+            result.Player = FromPng(cached[1]);
+            result.Banner = FromPng(cached[2]);
+            return result;
+        }
+
         if (Osu.OsuLibrary.IsOsuChart(path))
         {
             // osu! songs (fork): the beatmap background, cut to a square (icon) and 16:9 (row banner)
             byte[]? bg = Osu.OsuLevelLoader.ReadBackground(path);
             result.Opponent = CoverIcon(bg);
             result.Banner = ResizedImage(bg, BannerWidth, BannerHeight);
-            return result;
         }
-        FnmmLoader.WithLevelFiles<object>(path, read =>
+        else
         {
-            var scene = FnmmLoader.TryParseJson<FnmmScene>(read("scene.json"));
-            var names = scene?.Icons ?? new List<string>();
-            if (names.Count == 0) return null;
-            result.Opponent = ExtractIcon(read, names[0]);
-            result.Player = names.Count > 1 ? ExtractIcon(read, names[1]) : null;
-            return null;
-        });
+            FnmmLoader.WithLevelFiles<object>(path, read =>
+            {
+                var scene = FnmmLoader.TryParseJson<FnmmScene>(read("scene.json"));
+                var names = scene?.Icons ?? new List<string>();
+                if (names.Count == 0) return null;
+                result.Opponent = ExtractIcon(read, names[0]);
+                result.Player = names.Count > 1 ? ExtractIcon(read, names[1]) : null;
+                return null;
+            });
+        }
+
+        // The stamp is taken before reading: a level changed meanwhile gets a new stamp and is rebuilt.
+        LevelIconCache.Save(path, stamp, new[] { result.Opponent?.Png, result.Player?.Png, result.Banner?.Png });
+        foreach (var i in new[] { result.Opponent, result.Player, result.Banner })
+            if (i != null) i.Png = null;
         return result;
+    }
+
+    private static IconImage? FromPng(byte[]? png)
+    {
+        if (png == null || png.Length == 0) return null;
+        try
+        {
+            using var img = SixLabors.ImageSharp.Image.Load<Rgba32>(png);
+            return ToIconImage(img, keepPng: false);
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[FreeplayMenu] Cached icon unreadable: {ex.Message}");
+            return null;
+        }
     }
 
     private static IconImage? ExtractIcon(Func<string, byte[]?> read, string? sprite)
@@ -148,17 +183,7 @@ public partial class FreeplayMenu
                 .Crop(new SixLabors.ImageSharp.Rectangle(minX, minY, maxX - minX + 1, maxY - minY + 1))
                 .Resize(new ResizeOptions { Size = new SixLabors.ImageSharp.Size(IconMaxSize, IconMaxSize), Mode = ResizeMode.Max }));
 
-            var icon = new IconImage { W = img.Width, H = img.Height, Pixels = new Color[img.Width * img.Height] };
-            img.ProcessPixelRows(acc =>
-            {
-                for (int y = 0; y < acc.Height; y++)
-                {
-                    var row = acc.GetRowSpan(y);
-                    for (int x = 0; x < row.Length; x++)
-                        icon.Pixels[y * icon.W + x] = Color.FromNonPremultiplied(row[x].R, row[x].G, row[x].B, row[x].A);
-                }
-            });
-            return icon;
+            return ToIconImage(img);
         }
         catch (Exception ex)
         {
@@ -167,15 +192,19 @@ public partial class FreeplayMenu
         }
     }
 
-    /// <summary>Drops icons of levels that changed on disk or are gone (called by Refresh).</summary>
+    /// <summary>
+    /// Drops icons of levels that changed on disk or are gone (called by Refresh); the on-disk cache
+    /// (<see cref="LevelIconCache"/>) is cleaned the same way in the background.
+    /// </summary>
     private void PruneIconCache()
     {
         var listed = new HashSet<string>(_allPaths);
         foreach (var (path, icons) in _iconCache)
         {
-            if (listed.Contains(path) && icons.Stamp == LevelStamp(path)) continue;
+            if (listed.Contains(path) && icons.Stamp == LevelIconCache.Stamp(path)) continue;
             if (_iconCache.TryRemove(path, out var old)) DisposeIconsLater(old);
         }
+        LevelIconCache.PruneAsync();
     }
 
     /// <summary>A centred square of an image, shrunk to the icon size (osu! backgrounds).</summary>
@@ -199,9 +228,16 @@ public partial class FreeplayMenu
         }
     }
 
-    private static IconImage ToIconImage(SixLabors.ImageSharp.Image<Rgba32> img)
+    /// <summary>The image as an icon; <paramref name="keepPng"/> also keeps it as PNG for <see cref="LevelIconCache"/>.</summary>
+    private static IconImage ToIconImage(SixLabors.ImageSharp.Image<Rgba32> img, bool keepPng = true)
     {
         var icon = new IconImage { W = img.Width, H = img.Height, Pixels = new Color[img.Width * img.Height] };
+        if (keepPng)
+        {
+            using var ms = new MemoryStream();
+            img.SaveAsPng(ms);
+            icon.Png = ms.ToArray();
+        }
         img.ProcessPixelRows(acc =>
         {
             for (int y = 0; y < acc.Height; y++)
@@ -276,7 +312,7 @@ public partial class FreeplayMenu
                         using var full = SixLabors.ImageSharp.Image.Load<Rgba32>(bytes);
                         if (full.Width > DetailBackgroundWidth)
                             full.Mutate(x => x.Resize(DetailBackgroundWidth, 0));
-                        img = ToIconImage(full);
+                        img = ToIconImage(full, keepPng: false);
                     }
                     catch (Exception ex) { Console.WriteLine($"[FreeplayMenu] osu! background unreadable: {ex.Message}"); }
                 }
@@ -321,17 +357,7 @@ public partial class FreeplayMenu
             img.Mutate(x => x
                 .Crop(new SixLabors.ImageSharp.Rectangle((img.Width - side) / 2, (img.Height - side) / 2, side, side))
                 .Resize(IconMaxSize, IconMaxSize));
-            var icon = new IconImage { W = img.Width, H = img.Height, Pixels = new Color[img.Width * img.Height] };
-            img.ProcessPixelRows(acc =>
-            {
-                for (int y = 0; y < acc.Height; y++)
-                {
-                    var row = acc.GetRowSpan(y);
-                    for (int x = 0; x < row.Length; x++)
-                        icon.Pixels[y * icon.W + x] = Color.FromNonPremultiplied(row[x].R, row[x].G, row[x].B, row[x].A);
-                }
-            });
-            return icon;
+            return ToIconImage(img);
         }
         catch (Exception ex)
         {

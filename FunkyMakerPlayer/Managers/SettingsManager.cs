@@ -969,6 +969,10 @@ public class SettingsManager
             "Shows the frame rate (and whether VSync is on) in the top-right corner.",
             () => Game1.ShowFpsCounter = !Game1.ShowFpsCounter));
 
+        Add(entries, Toggle("Level Memory", Game1.ShowLevelMemory,
+            "Shows, under the FPS counter, how much memory the level being played uses: its textures on the GPU (VRAM), its data in RAM, and the whole game's RAM.",
+            () => Game1.ShowLevelMemory = !Game1.ShowLevelMemory));
+
         Add(entries, Toggle("Debug Info", Game1.ShowDebugInfo,
             "Shows technical info during a song: BPM, current beat, camera position and events. Useful when making levels.",
             () => Game1.ShowDebugInfo = !Game1.ShowDebugInfo));

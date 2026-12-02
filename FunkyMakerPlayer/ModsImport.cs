@@ -396,10 +396,7 @@ public static class ModsImport
         }
     }
 
-    private static bool IsLevelArchive(string name) =>
-        name.EndsWith(".fnmm", StringComparison.OrdinalIgnoreCase) ||
-        name.EndsWith(".zip", StringComparison.OrdinalIgnoreCase) ||
-        name.EndsWith(".rar", StringComparison.OrdinalIgnoreCase);
+    private static bool IsLevelArchive(string name) => FreeplayMenu.IsSupportedLevelFile(name);
 
     /// <summary>A display name as one safe path segment (no separators, no "." / "..").</summary>
     private static string SafeName(string raw)

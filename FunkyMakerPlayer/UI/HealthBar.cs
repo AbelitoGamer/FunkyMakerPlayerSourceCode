@@ -168,21 +168,21 @@ public class HealthBar
 
             if (OpponentIcon != null)
             {
-                var (tex, src) = OpponentIcon.GetCurrentFrameTexture();
+                var (tex, src, frame, _) = OpponentIcon.GetCurrentFrameLayout();
                 if (tex != null && src.Width > 0 && src.Height > 0)
                 {
-                    float scale = (float)oppIconSize / Math.Max(src.Width, src.Height);
-                    opponentActualWidth = (int)(src.Width * scale);
+                    float scale = (float)oppIconSize / Math.Max(frame.X, frame.Y);
+                    opponentActualWidth = (int)(frame.X * scale);
                 }
             }
 
             if (PlayerIcon != null)
             {
-                var (tex, src) = PlayerIcon.GetCurrentFrameTexture();
+                var (tex, src, frame, _) = PlayerIcon.GetCurrentFrameLayout();
                 if (tex != null && src.Width > 0 && src.Height > 0)
                 {
-                    float scale = (float)plrIconSize / Math.Max(src.Width, src.Height);
-                    playerActualWidth = (int)(src.Width * scale);
+                    float scale = (float)plrIconSize / Math.Max(frame.X, frame.Y);
+                    playerActualWidth = (int)(frame.X * scale);
                 }
             }
 
@@ -231,21 +231,20 @@ public class HealthBar
     {
         if (anim == null) return;
         
-        var (tex, src) = anim.GetCurrentFrameTexture();
+        var (tex, src, frame, trim) = anim.GetCurrentFrameLayout();
         if (tex == null || src.Width == 0 || src.Height == 0) return;
-        
-        // Scale to fit within iconSize bounding box (maintaining aspect ratio)
-        float scale = (float)size / Math.Max(src.Width, src.Height);
+
+        // Scale the whole frame (not a trimmed atlas region) to fit the iconSize box, keeping aspect ratio
+        float scale = (float)size / Math.Max(frame.X, frame.Y);
         scale *= bounceScale;  // Apply beat bounce
-        
-        int drawW = (int)(src.Width * scale);
-        int drawH = (int)(src.Height * scale);
-        
-        // Center within the bounding box
-        int drawX = destX + (size - drawW) / 2;
-        int drawY = destY + (size - drawH) / 2;
-        
-        var dest = new Rectangle(drawX, drawY, drawW, drawH);
+
+        // Center the frame within the bounding box, then place the drawn part where it sits in the frame
+        float frameX = destX + (size - frame.X * scale) / 2f;
+        float frameY = destY + (size - frame.Y * scale) / 2f;
+        int offX = flipX ? frame.X - trim.X - src.Width : trim.X;
+
+        var dest = new Rectangle((int)(frameX + offX * scale), (int)(frameY + trim.Y * scale),
+                                 (int)(src.Width * scale), (int)(src.Height * scale));
         var fx = flipX ? SpriteEffects.FlipHorizontally : SpriteEffects.None;
         
         _spriteBatch.Draw(tex, dest, src, Color.White, 0f, Vector2.Zero, fx, 0f);

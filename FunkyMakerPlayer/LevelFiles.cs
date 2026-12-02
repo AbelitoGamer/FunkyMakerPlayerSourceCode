@@ -18,8 +18,8 @@ public static class LevelFiles
         var imported = new List<string>();
 #if !ANDROID && !BLAZORGL
         var selected = PlatformPaths.PickDesktopFiles(
-            "Funky Maker Levels and osu! songs (*.fnmm;*.zip;*.rar;*.osz)\0*.FNMM;*.fnmm;*.ZIP;*.zip;*.RAR;*.rar;*.osz;*.OSZ\0All Files (*.*)\0*.*\0\0",
-            "Select Funky Maker Level (.FNMM, .ZIP, .RAR) or osu! song (.OSZ)",
+            "Funky Maker Levels and osu! songs (*.fmp;*.fml;*.fnmm;*.zip;*.rar;*.osz)\0*.FMP;*.fmp;*.FML;*.fml;*.FNMM;*.fnmm;*.ZIP;*.zip;*.RAR;*.rar;*.osz;*.OSZ\0All Files (*.*)\0*.*\0\0",
+            "Select Funky Maker Level (.FMP, .FML, .FNMM, .ZIP, .RAR) or osu! song (.OSZ)",
             allowMultiSelect: true);
         foreach (var file in selected)
         {

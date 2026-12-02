@@ -28,19 +28,32 @@ public static class FnmmSaver
     /// <summary>
     /// Saves an FnmmLevel to a .FNMM ZIP archive.
     /// Uses flat layout (files at root) for maximum compatibility.
+    /// <paramref name="writeSprites"/> (fork, <see cref="FmlConverter"/>): writes sprites/ itself instead of
+    /// the current per-sprite folders, and the path is used as given (.fml included).
     /// </summary>
-    public static void Save(FnmmLevel level, string outputPath)
+    public static void Save(FnmmLevel level, string outputPath, Action<ZipArchive>? writeSprites = null)
     {
         try
         {
+            bool ownSprites = writeSprites == null;
+            if (ownSprites)
+                level.EnsureSpriteStrips(); // .FML atlas sprites are written as current-format strips
             // FnmmSaver always writes a ZIP container. A .rar path is a legacy
             // read-only source for us, so redirect to a sibling .fnmm file to
             // keep the extension matching the actual format.
-            if (string.Equals(Path.GetExtension(outputPath), ".rar", StringComparison.OrdinalIgnoreCase))
+            if (ownSprites && string.Equals(Path.GetExtension(outputPath), ".rar", StringComparison.OrdinalIgnoreCase))
             {
                 string fnmmPath = Path.ChangeExtension(outputPath, ".fnmm");
                 Console.WriteLine($"[FnmmSaver] .rar is a read-only legacy container; saving ZIP content to {fnmmPath}");
                 outputPath = fnmmPath;
+            }
+            // .fml levels hold atlas sprites (FmlSprites); this saver writes the current per-sprite
+            // folders, which FMM calls .fmp, and the two formats never share a level.
+            else if (ownSprites && string.Equals(Path.GetExtension(outputPath), ".fml", StringComparison.OrdinalIgnoreCase))
+            {
+                string fmpPath = Path.ChangeExtension(outputPath, ".fmp");
+                Console.WriteLine($"[FnmmSaver] .fml sprites are not written by this saver; saving to {fmpPath}");
+                outputPath = fmpPath;
             }
 
             Console.WriteLine($"[FnmmSaver] Saving level to: {outputPath}");
@@ -85,7 +98,8 @@ public static class FnmmSaver
                     }
 
                     // 7. sprites/
-                    foreach (var spriteKvp in level.Sprites)
+                    writeSprites?.Invoke(zip);
+                    foreach (var spriteKvp in ownSprites ? level.Sprites : new())
                     {
                         string spriteName = spriteKvp.Key;
                         var (def, frames) = spriteKvp.Value;

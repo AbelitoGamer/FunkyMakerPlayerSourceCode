@@ -432,7 +432,9 @@ public partial class FreeplayMenu
         }
         items.Add(new("play", "PLAY"));
         items.Add(new("attempts", attempts > 0 ? $"ATTEMPTS ({attempts})" : "ATTEMPTS"));
-        items.Add(new("edit", OsuTab ? "EDIT CHART (osu!: no)" : "EDIT CHART", Enabled: !OsuTab));
+        bool fml = LevelFormatTag(path) == "FML"; // .FML levels aren't editable
+        items.Add(new("edit", OsuTab ? "EDIT CHART (osu!: no)" : fml ? "EDIT CHART (.FML: no)" : "EDIT CHART", Enabled: !OsuTab && !fml));
+        if (!OsuTab && !fml && FmlConverter.CanConvert(path)) items.Add(new("convert", "CONVERT TO .FML"));
         items.Add(new("favorite", FreeplayData.Instance.IsFavorite(path) ? "REMOVE FAVORITE" : "ADD TO FAVORITES"));
 #if !ANDROID
         items.Add(new("folder", "SHOW IN FOLDER"));
@@ -456,6 +458,7 @@ public partial class FreeplayMenu
                 ChartEditorRequested = true;
                 break;
             case "favorite": ToggleFavorite(index); break;
+            case "convert": OpenConvertModal(index); break; // the modal asks first
             case "folder":
 #if !ANDROID
                 if (!PlatformShare.Reveal(path)) ShowToast("No se pudo abrir la carpeta");

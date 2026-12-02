@@ -436,6 +436,8 @@ public partial class FreeplayMenu
                 right = rRect.X - UiScale.Px(6, s);
             }
 
+            right = DrawFormatTag(sb, path, right, pillY, pillH, pillFont, s, alpha, sel);
+
             // Name (+ favourite diamond). The selected row scrolls a long name instead of cutting it.
             float nameX = iconBox.Right + UiScale.Px(10, s);
             bool fav = data.IsFavorite(path);

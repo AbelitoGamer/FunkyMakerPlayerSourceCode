@@ -157,6 +157,7 @@ public partial class Game1
         bool savedInSession = false;
         string editedPath = FnmmPath;
         bool reuseGameplayCache = false;
+        bool fromTool = _activeEditor is Editors.ArrowCam.ArrowCamEditor; // tools return to the Hub TOOLS page
         if (_activeEditor is Editors.Chart.ChartEditor ce)
         {
             savedInSession = ce.SavedInSession;
@@ -225,7 +226,7 @@ public partial class Game1
 
             default:
                 _inEditorPicker = true;
-                _editorPicker = new Editors.EditorPicker(_pixel!, _font, _fontRenderer);
+                _editorPicker = new Editors.EditorPicker(_pixel!, _font, _fontRenderer, startInTools: fromTool);
                 _editorPicker.ResetInputCooldown();
                 ResetWindowTitle();
                 break;
@@ -240,6 +241,7 @@ public partial class Game1
     private void ExitLevelSelector()
     {
         var target = _levelSelectorReturnTarget;
+        bool fromTool = _levelSelectorForArrowCam;
         _levelSelectorReturnTarget = ChartEditorReturnTarget.EditorPicker;
         _levelSelectorForArrowCam = false;
         _inLevelSelector = false;
@@ -256,7 +258,7 @@ public partial class Game1
         else
         {
             _inEditorPicker = true;
-            _editorPicker = new Editors.EditorPicker(_pixel!, _font, _fontRenderer);
+            _editorPicker = new Editors.EditorPicker(_pixel!, _font, _fontRenderer, startInTools: fromTool);
             _editorPicker.ResetInputCooldown();
             ResetWindowTitle();
         }

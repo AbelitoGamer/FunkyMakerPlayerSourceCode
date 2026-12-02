@@ -163,7 +163,7 @@ public static class CharacterLibrary
         string ext = Path.GetExtension(path).ToLowerInvariant();
         string fileName = Path.GetFileName(path);
 
-        if (ext == ".fnmm")
+        if (ext is ".fnmm" or ".fmp" or ".fml")
             return ImportFromFnmmLevel(path, fnmmSpriteChoice);
 
         if (ext == ".zip")
@@ -297,6 +297,7 @@ public static class CharacterLibrary
     public static CharacterProject ImportFromFnmmLevel(string fnmmPath, string? preferredSprite = null)
     {
         var level = FnmmLoader.Load(fnmmPath);
+        level.EnsureSpriteStrips(); // .FML: the character package needs strips
         // Pick character sprites (multi-anim sprites used by scene objects, or sprites with >= 2 anims)
         string? chosenName = preferredSprite;
         if (string.IsNullOrEmpty(chosenName) || !level.Sprites.ContainsKey(chosenName))

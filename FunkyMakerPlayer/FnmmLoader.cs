@@ -296,6 +296,10 @@ public static class FnmmLoader
     /// </summary>
     public static T? WithLevelFiles<T>(string path, Func<Func<string, byte[]?>, T?> use)
     {
+        // .FML levels (provisional): sprites/<name>/sprite.json and <n>.png don't exist, so they are
+        // built from the atlas when asked for. Opened on the first sprites/ read only.
+        FmlSprites? fml = null;
+        bool fmlChecked = false;
         try
         {
             if (Directory.Exists(path))
@@ -304,6 +308,16 @@ public static class FnmmLoader
                 if (dir == null) return default;
                 return use(rel =>
                 {
+                    if (IsSpritePath(rel))
+                    {
+                        if (!fmlChecked)
+                        {
+                            fmlChecked = true;
+                            string sd = CaseInsensitivePaths.FindDir(dir, "sprites");
+                            if (Directory.Exists(sd)) fml = OpenFmlSprites(sd);
+                        }
+                        if (fml != null) return fml.ReadVirtual(rel);
+                    }
                     string? f = CaseInsensitivePaths.ResolveFile(dir, rel.Split('/', StringSplitOptions.RemoveEmptyEntries));
                     return f != null ? File.ReadAllBytes(f) : null;
                 });
@@ -325,6 +339,22 @@ public static class FnmmLoader
             bool isOld = FnmmConverter.IsOldZip(zip, prefix);
             return use(rel =>
             {
+                if (IsSpritePath(rel))
+                {
+                    if (!fmlChecked)
+                    {
+                        fmlChecked = true;
+                        string sp = prefix + "sprites/";
+                        var rootFiles = zip.Entries
+                            .Select(e => e.FullName.Replace('\\', '/'))
+                            .Where(n => n.StartsWith(sp, StringComparison.OrdinalIgnoreCase))
+                            .Select(n => n[sp.Length..])
+                            .Where(r => r.Length > 0 && !r.Contains('/'))
+                            .ToList();
+                        fml = FmlSprites.TryOpen(rootFiles, name => TryReadZipBytes(zip, sp + name));
+                    }
+                    if (fml != null) return fml.ReadVirtual(rel);
+                }
                 byte[]? raw = TryReadZipBytes(zip, prefix + rel);
                 if (raw == null || !isOld) return raw;
                 if (rel.Equals("scene.json", StringComparison.OrdinalIgnoreCase))
@@ -341,7 +371,14 @@ public static class FnmmLoader
             Console.WriteLine($"[FnmmLoader] WithLevelFiles({Path.GetFileName(path)}) failed: {ex.Message}");
             return default;
         }
+        finally
+        {
+            fml?.Dispose();
+        }
     }
+
+    private static bool IsSpritePath(string rel) =>
+        rel.Replace('\\', '/').StartsWith("sprites/", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Parses a level JSON file (same rules as the loader), or null if it's invalid.</summary>
     public static T? TryParseJson<T>(byte[]? utf8) where T : class
@@ -451,6 +488,26 @@ public static class FnmmLoader
             .Where(x => x.NormName.StartsWith(spritesPrefix, StringComparison.OrdinalIgnoreCase))
             .ToList();
 
+        // .FML levels (provisional, see FmlSprites): one manifest + atlas pages directly in sprites/.
+        // The two formats never share a level, so a manifest replaces the per-sprite folders.
+        var rootSpriteFiles = spriteEntries
+            .Select(x => x.NormName[spritesPrefix.Length..])
+            .Where(r => r.Length > 0 && !r.Contains('/'))
+            .ToList();
+        var fml = FmlSprites.Load(rootSpriteFiles, name => TryReadZipBytes(zip, spritesPrefix + name));
+        if (fml != null)
+        {
+            // Kept as an atlas: the renderer draws from the pages, strips are only built on demand.
+            foreach (var (name, sprite) in fml.CreateSpriteEntries())
+                level.Sprites[name] = sprite;
+            level.Fml = fml;
+            progressCallback?.Invoke(0.95f, "Finalizing...");
+            foreach (var obj in level.Scene.Objects)
+                obj.SaveInitialState();
+            progressCallback?.Invoke(1.0f, "Complete!");
+            return level;
+        }
+
         var spriteNames = spriteEntries
             .Select(x =>
             {
@@ -532,10 +589,7 @@ public static class FnmmLoader
 
             // Check if the archive contains an inner .fnmm / .zip / .rar level package
             var innerArchive = Directory.EnumerateFiles(tmp, "*.*", SearchOption.AllDirectories)
-                .FirstOrDefault(f =>
-                    f.EndsWith(".fnmm", StringComparison.OrdinalIgnoreCase) ||
-                    f.EndsWith(".zip",  StringComparison.OrdinalIgnoreCase) ||
-                    f.EndsWith(".rar",  StringComparison.OrdinalIgnoreCase));
+                .FirstOrDefault(FreeplayMenu.IsSupportedLevelFile);
             if (innerArchive != null)
             {
                 var loaded = Load(innerArchive, progressCallback, chartOnly);
@@ -595,7 +649,14 @@ public static class FnmmLoader
 
         // Sprites
         string spritesDir = CaseInsensitivePaths.FindDir(dir, "sprites");
-        if (Directory.Exists(spritesDir))
+        var fml = Directory.Exists(spritesDir) ? OpenFmlSprites(spritesDir, keepPages: true) : null;
+        if (fml != null)
+        {
+            foreach (var (name, sprite) in fml.CreateSpriteEntries())
+                level.Sprites[name] = sprite;
+            level.Fml = fml;
+        }
+        else if (Directory.Exists(spritesDir))
         {
             foreach (var sprDir in Directory.EnumerateDirectories(spritesDir))
             {
@@ -632,6 +693,18 @@ public static class FnmmLoader
             obj.SaveInitialState();
 
         return level;
+    }
+
+    /// <summary>The .FML sprites manifest of an unpacked level's sprites/ folder, or null (current format).</summary>
+    private static FmlSprites? OpenFmlSprites(string spritesDir, bool keepPages = false)
+    {
+        var files = Directory.EnumerateFiles(spritesDir).Select(Path.GetFileName).OfType<string>().ToList();
+        Func<string, byte[]?> read = name =>
+        {
+            string? f = CaseInsensitivePaths.ResolveFile(spritesDir, name.Split('/', StringSplitOptions.RemoveEmptyEntries));
+            return f != null ? File.ReadAllBytes(f) : null;
+        };
+        return keepPages ? FmlSprites.Load(files, read) : FmlSprites.TryOpen(files, read);
     }
 
     // ── RAR extraction ──────────────────────────────────────────────────────

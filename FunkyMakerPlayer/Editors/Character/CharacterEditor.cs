@@ -2199,7 +2199,7 @@ public sealed class CharacterEditor : IEditor, IDisposable
     {
 #if !ANDROID && !BLAZORGL
         var files = PlatformPaths.PickDesktopFiles(
-            "FunkyMaker Level (*.fnmm;*.zip)\0*.fnmm;*.zip\0All Files (*.*)\0*.*\0\0",
+            "FunkyMaker Level (*.fmp;*.fml;*.fnmm;*.zip)\0*.fmp;*.fml;*.fnmm;*.zip\0All Files (*.*)\0*.*\0\0",
             "Select .FNMM Level to Extract Character");
         if (files.Count > 0)
             StartLoadFromPath(files[0], "Extracting character from .FNMM");

@@ -170,6 +170,7 @@ Notes:
 │   ├── Game1.Editors.cs         partial: Editor Hub, Level Selector, Chart Editor, playtests
 │   ├── Game1.Import.cs          partial: drag-and-drop + copying levels into mods/levels
 │   ├── Game1.Window.cs          partial: FPS cap, fullscreen, render target, letterbox, present
+│   ├── Game1.LevelMemory.cs     (fork) "Level Memory" debug line (VRAM / RAM of the level)
 │   ├── Game1.Discord.cs         partial: Rich Presence + display names
 │   ├── Game1.SettingsMenu.cs    partial: in-game settings overlay results
 │   ├── Game1.BreakSkip.cs       (fork) partial: Skip Breaks (Space skips intro / intermission / outro)
@@ -229,6 +230,9 @@ Notes:
 │   ├── FreeplayMenu.Details.cs  (fork) selected-level details on the left (§10.1)
 │   ├── FreeplayMenu.Preview.cs  (fork) streamed audio preview of the selected level
 │   ├── FreeplayMenu.Icons.cs    (fork) per-level health icons (lazy) + initials badges
+│   ├── LevelIconCache.cs        (fork) on-disk cache of the song icons (pruned when levels go)
+│   ├── FmlConverter.cs          (fork) converts a current-format level to .FML (atlas packing)
+│   ├── FreeplayMenu.Convert.cs  (fork) format tag on the rows + "CONVERT TO .FML" option
 │   ├── FreeplayData.cs          (fork) freeplay_data.json: favourites, plays, attempts, modifiers
 │   ├── PlayModifiers.cs         (fork) modifier registry + categories (§8.7)
 │   ├── Game1.Freeplay.cs        (fork) partial: song rate / enemy mode in gameplay, saving attempts
@@ -308,8 +312,8 @@ Notes:
 │   │                            tracks), LocalLevelIndex.cs (hash cache) (§12.1)
 │   ├── Editors/
 │   │   ├── EditorPicker.cs      "Editor Hub": New Chart / Chart Editor / HUD Editor / Character Editor /
-│   │   │                        Arrow Camera Editor
-│   │   ├── EditorType.cs        NewChart, Chart, Hud, Character, ArrowCam (+ upcoming placeholders:
+│   │   │                        TOOLS sub-page (Arrow Camera Editor)
+│   │   ├── EditorType.cs        NewChart, Chart, Hud, Character, ArrowCam, Tools (Hub folder card) (+ upcoming placeholders:
 │   │   │                        Stage/Alphabet/Sprite/Event/Week/Dialogue)
 │   │   ├── IEditor.cs           IDirectScreen + Update/BackPressed/IsModified
 │   │   ├── ArrowCam/            Arrow Camera Editor (§11): ArrowCamEditor.cs (load/save/undo),
@@ -972,6 +976,67 @@ change: dots in folder names are kept).
 - `num` may be a number or a numeric string.
 - `loop`, `spd`, `spd_fps`, `offset`, `scale` control animation playback.
 
+### 6.6b `.FMP` / `.FML` and `fml-sprites` (PROVISIONAL, 2026-11-30)
+
+FMM is renaming its levels: **`.FMP`** = the current `.FNMM` renamed (same contents); **`.FML`** = the
+new format, whose sprites are one atlas instead of `sprites/<name>/`. Both extensions are accepted
+everywhere `.fnmm` is (`FreeplayMenu.LevelExtensions` / `IsSupportedLevelFile`, pickers, mods import,
+character extraction). Only one sample JSON was available, no spec, so `FmlSprites.cs` is a guess:
+
+- `sprites/` has no sub-folders: one JSON with `"format": "fml-sprites"` (`sprites.json` tried first,
+  any `.json` there accepted) + atlas pages (`atlas.pages[].file`, relative to `sprites/`).
+- `regions[]` = `{page, x, y, width, height}` in a page (never rotated, confirmed by the owner).
+- `sprites.<name>.animations[]` = `name, frameWidth, frameHeight, origin, scale, speed {mode: beats|fps,
+  value}, loop, filter (linear|nearest), frames[]`; a frame is `{region, x, y}` = the region drawn at
+  (x, y) in a frameWidth×frameHeight canvas; frames can share a region; `region: null` = empty frame.
+  `origin` = the old `offset`; animation index (not `name`) is still what events use.
+- `atlas.quality` meaning unknown; treated as a page scale factor (`FmlSprites.QualityIsScale`).
+- The two sprite formats never share a level: a manifest replaces the per-sprite folders.
+
+**The atlas is drawn directly, only for `.FML` levels.** The loader (`FnmmLoader` ZIP + folder paths,
+`FmlSprites.Load`) reads the manifest and the page PNGs and keeps them in `FnmmLevel.Fml`; each sprite
+gets its sprite.json definition (type 0) but **empty** strips (one `byte[0]` per animation, lists
+created by `FmlSprites.CreateSpriteEntries`). `FnmmSceneRenderer.LoadLevelTextures` runs the usual
+loader for every other sprite and then `LoadFmlAtlasTextures`: each page is uploaded once (decoded a
+few at a time in parallel), every animation gets `UsesPackedAtlas` + `AtlasFrameRects` (region = src
+rect, `AtlasIndex` = page, frame `x/y` = `TrimX/TrimY`, frame size = `OrigWidth/Height`), and every
+atlas sprite shares the same texture list, so `SpriteAnimator.DrawAtlasFrame` draws them with no new
+code. A sprite counts as "from the atlas" while its frame list is the same object the atlas created
+(`FmlSprites.Owns`), so a custom character added to an `.FML` level (multiplayer) loads the old way.
+Pages over the GPU limit or over the VRAM budget (phones) are scaled by one global factor, drawn back at
+size through `DownscaleCompensation`. The pages are cached under `FnmmSceneRenderer.FmlPagesCacheKey`
+in the persistent sprite cache (restart = no re-upload; freed with the rest of the cache), and on
+Android the page bytes are dropped after upload (`ReleasePageBytes`). Health-bar icons use
+`SpriteAnimator.GetCurrentFrameLayout` (full frame size + trim) so trimmed frames keep their size, and
+the icon colour is sampled inside the frame's src rect, not the centre of the page.
+
+Strips are built only when needed: `FnmmLevel.EnsureSpriteStrips()` (fills the same lists in place and
+clears `Fml`) is called by the Chart Editor after loading, `CharacterLibrary.ImportFromFnmmLevel` and
+`FnmmSaver.Save`. The Arrow Camera editor keeps the atlas (its preview renders it; it only rewrites
+JSONs). `WithLevelFiles` serves virtual `sprites/<name>/sprite.json` / `<n>.png` for Freeplay icons.
+Saving an `.fml` from the Chart Editor writes the current format to a sibling `.fmp` (also `FnmmSaver`).
+
+Measured on "mil objetos" (88 sprites, 270 animations, 2928 frames, converted to 19 pages by a test
+tool): load 0.2 s (17.9 s when it built strips), GPU textures 4 s / 1152 MB vs 10.7 s / 2484 MB for the
+`.FNMM`; every frame rebuilt from rects + pages is pixel-identical; drawn with the real renderer
+(first/middle/last frame of each animation, normal and flipped, point sampling) 1212/1246 draws are
+identical, the rest differ by 1 colour level (old packed path's premultiply rounding) or, at
+non-integer sprite scales, by single texels at sample boundaries. Strips on demand take ~30 s for that
+level (editor only). Not yet tested with a real FMM `.fml`.
+
+**Converting to `.FML`** (`FmlConverter.cs`, Freeplay "..." → CONVERT TO .FML, fork 2026-11-30): any
+current-format level (.FNMM / .FMP / .zip / .rar / folder) becomes `<name>.fml` next to it. Frames are
+trimmed, identical ones share a region (SHA-1 of the trimmed pixels, transparent pixels normalised),
+regions are MaxRects-packed (best short side fit, biggest first, 4096 px pages, 2 px padding, each page
+cropped to what it uses; a region bigger than a page gets its own). Scanning runs in parallel (up to 4
+workers on 64-bit, 1 on 32-bit); pages are drawn, written and freed one at a time through
+`FnmmSaver.Save(level, path, writeSprites)` (everything else is saved as usual). The result is loaded
+back and checked before Freeplay sends the original to the Recycle Bin (`LevelFiles.Delete`) and moves
+its record (`FreeplayData.MoveLevel`). The modal says the level stops being editable but uses less
+memory; "EDIT CHART" is disabled for `.FML` rows. "mil objetos": 45 s, 864 MB peak, 2928 frames
+pixel-identical; "Bad Day": 6 s. The Freeplay rows show the format as a tag (FNMM / FMP / FML / ZIP /
+RAR / FOLDER; FML in green), `FreeplayMenu.Convert.cs`.
+
 ### 6.7 Time conversion rules (`FnmmTimeConverter`)
 
 `AreTimesInSeconds(version, bpm)`:
@@ -1622,6 +1687,17 @@ into partial files (`FreeplayMenu.Browse/LevelPanel/Details/Preview/Icons/Diffic
   (≤ 160 kept, least recently drawn freed). Shown icon = the **opponent's** (icons[0], as in FNF
   freeplay; the player is usually BF), else the player's, else a badge with the initials in a
   colour from the name. Blank icons (1x1 / empty sprites some levels use) count as none.
+  **On-disk cache** (`LevelIconCache.cs`, fork 2026-11-30): the cut icons (opponent, player, osu!
+  banner) are stored as PNGs, one `<sha1 of path>.icon` per level in
+  `%AppData%/FunkyMakerPlayer/cache/icons` (Android: app-private `Personal/cache/icons`), with the
+  level's path and stamp (file: write time + size; folder: newest write time of the folder,
+  scene.json and everything under sprites/, plus their count). A matching entry is used without
+  opening the level (an `.FML` would decode an atlas page: bwa.fml 396 ms → 17 ms); "no icons" is
+  cached too. A changed stamp rebuilds the entry; every Freeplay `Refresh` (at most every 30 s, in
+  the background) deletes entries whose level is gone (deleted, renamed, mods folder moved) or
+  changed, plus unreadable/old-version files. Bump `LevelIconCache.FormatVersion` if the icon
+  images change. Used by every place that shows song icons (Freeplay rows, details panel, online
+  waiting room), all through `LoadIcons`.
 - **Background** tinted towards the selected level's star colour, with a bottom glow and grid
   that pulse on the preview's beat.
 - REFRESH button rescans (toast "Lista de niveles actualizada").
@@ -1680,7 +1756,7 @@ Opened from the main menu (Esc or `SETTINGS`), the pause menu, and the online me
 |---|---|
 | `GAMEPLAY` | *Scrolling*: Downscroll, Middlescroll, Scroll Speed (0.25–5.00x); *Input*: Ghost Tapping; *Breaks*: Skip Breaks (§8); *Practice*: Botplay, Timeskip (OFF / 5–60 s) → Jump in This Song (needs Timeskip on and a loaded song) |
 | `APPEARANCE` | *Style*: Note Style, Note Splash, Countdown Style; *Readability*: Lane Underlay, Show Key Labels; *Effects*: Arrow Effects → Effect Type |
-| `HUD` | HUD Editor (desktop), Show HUD → (*Arrows & Notes*: Strumlines → Your Arrows, Opponent's Arrows → Opponent Opacity (Online) = `MultiplayerSettings.GhostTransparency`, Extra Arrows; *On Screen*: Combo & Judgements, Score & Stats, Health Bar → Health Icons, Song Title, Status Line; *Song Timer*: Song Timer → Position, Color, Text, Always on Top (= `TimerForceTop`, only the Top position uses it)); *Debug* (not under Show HUD): FPS Counter, Debug Info |
+| `HUD` | HUD Editor (desktop), Show HUD → (*Arrows & Notes*: Strumlines → Your Arrows, Opponent's Arrows → Opponent Opacity (Online) = `MultiplayerSettings.GhostTransparency`, Extra Arrows; *On Screen*: Combo & Judgements, Score & Stats, Health Bar → Health Icons, Song Title, Status Line; *Song Timer*: Song Timer → Position, Color, Text, Always on Top (= `TimerForceTop`, only the Top position uses it)); *Debug* (not under Show HUD): FPS Counter, Level Memory (fork: under the FPS counter, VRAM of the level's textures, level data in RAM, process RAM; `Game1.LevelMemory.cs`), Debug Info |
 | `AUDIO` | *Volume*: Master Volume → Music, Menu Music, Sound Effects; *Sync*: Audio Offset; *Sounds*: Miss Sound |
 | `VIDEO` | *Display*: Fullscreen (desktop), VSync, Render Resolution (Native / 720p), FPS Cap; *Interface*: Menu Font |
 | `osu!` | *Gameplay*: Scroll Speed Changes, Note Skin; *Hitsounds*: Hitsounds → Hitsound Volume; *Background*: Background Dim, Video → Video Quality, Background Behind Video; Storyboard |
@@ -1984,7 +2060,7 @@ Menus and editors play short sound effects through `UI/UiSfx.cs`.
 ## 11. Editors
 
 `EditorPicker` ("Editor Hub"; opened by the `EDITORS` card or `7` on the main
-menu) lists five working entries (arrows/mouse, Enter/Space, Esc):
+menu) lists four editors and a TOOLS card (arrows/mouse, Enter/Space, Esc):
 
 | Entry | `EditorType` | Opens |
 |---|---|---|
@@ -1992,6 +2068,17 @@ menu) lists five working entries (arrows/mouse, Enter/Space, Esc):
 | Chart Editor | `Chart` | `LevelSelector` → `ChartEditor` |
 | HUD Editor | `Hud` | `MainSettingsMenu` launcher → `HudEditor` |
 | Character Editor | `Character` | `CharacterEditor` (`Editors/Character/CharacterEditor.cs`) |
+| Tools | `Tools` | the TOOLS sub-page inside `EditorPicker` (below) |
+
+TOOLS sub-page (`EditorPicker.InTools`, cards in `ToolCards`): helpers that generate content
+into an existing level rather than editing it by hand. Esc or the Back button goes back to the
+main page with TOOLS selected; `7` still leaves the Hub. Leaving a tool (its Level Selector or
+the editor) reopens the Hub on this page (`new EditorPicker(..., startInTools: true)` from
+`ExitEditor` / `ExitLevelSelector`). Discord shows "Choosing a tool" here. The upcoming-tools
+strip is drawn on the main page only.
+
+| Tool | `EditorType` | Opens |
+|---|---|---|
 | Arrow Camera Editor | `ArrowCam` | `LevelSelector(title:, allowCreate: false)` → `ArrowCamEditor` (`Editors/ArrowCam/`; blocked on phones like the Chart Editor) |
 
 The other `EditorType` values (Stage, Alphabet, Sprite, Event, Week,

@@ -414,6 +414,7 @@ public partial class Game1
                     frames[fi] = Array.Empty<byte>();
             }
             _level.LooseImages.Clear();
+            _level.Fml?.ReleasePageBytes(); // .FML atlas pages are on the GPU now
             FnmmSceneRenderer.ForceCompactingGc();
         }
 
@@ -1073,13 +1074,13 @@ public partial class Game1
     {
         if (anim == null) return null;
         var (tex, src) = anim.GetCurrentFrameTexture();
-        if (tex == null || tex.Width == 0 || tex.Height == 0) return null;
+        if (tex == null || tex.Width == 0 || tex.Height == 0 || src.Width <= 0 || src.Height <= 0) return null;
 
-        // Read a small sample of pixels from the center of the icon
-        int sampleW = Math.Min(tex.Width,  32);
-        int sampleH = Math.Min(tex.Height, 32);
-        int offX    = (tex.Width  - sampleW) / 2;
-        int offY    = (tex.Height - sampleH) / 2;
+        // Read a small sample of pixels from the center of the icon's frame (src: the texture may be an atlas page)
+        int sampleW = Math.Min(src.Width,  32);
+        int sampleH = Math.Min(src.Height, 32);
+        int offX    = src.X + (src.Width  - sampleW) / 2;
+        int offY    = src.Y + (src.Height - sampleH) / 2;
 
         var pixels = new Color[sampleW * sampleH];
         try { tex.GetData(0, new Rectangle(offX, offY, sampleW, sampleH), pixels, 0, pixels.Length); }

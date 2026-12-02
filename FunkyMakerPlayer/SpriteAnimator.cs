@@ -144,7 +144,29 @@ public class SpriteAnimator
     /// Returns the current frame's texture and source rectangle.
     /// Useful for custom drawing (e.g. health bar icons).
     /// </summary>
-    public (Texture2D? tex, Rectangle src) GetCurrentFrameTexture()
+    public (Texture2D? tex, Rectangle src) GetCurrentFrameTexture() => GetCurrentFrameTextureCore();
+
+    /// <summary>
+    /// <see cref="GetCurrentFrameTexture"/> plus the size of the whole frame and where <c>src</c> sits in it:
+    /// trimmed atlas frames (.FML levels, packed sprites) are smaller than their frame.
+    /// </summary>
+    public (Texture2D? tex, Rectangle src, Point frameSize, Point trim) GetCurrentFrameLayout()
+    {
+        var (tex, src) = GetCurrentFrameTextureCore();
+        if (tex != null && _def.Data.Count > 0)
+        {
+            var anim = _def.Data[_currentAnim];
+            if (anim.UsesPackedAtlas && anim.AtlasFrameRects is { Count: > 0 } rects)
+            {
+                var r = rects[Math.Clamp((int)Math.Max(0, _currentFrame), 0, rects.Count - 1)];
+                return (tex, src, new Point(Math.Max(r.OrigWidth, src.Width), Math.Max(r.OrigHeight, src.Height)),
+                        new Point(r.TrimX, r.TrimY));
+            }
+        }
+        return (tex, src, new Point(src.Width, src.Height), Point.Zero);
+    }
+
+    private (Texture2D? tex, Rectangle src) GetCurrentFrameTextureCore()
     {
         if (_def.Data.Count == 0 || _textures.Count == 0) return (null, Rectangle.Empty);
         int sprType = (int)_def.Type;

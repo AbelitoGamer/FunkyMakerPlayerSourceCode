@@ -282,7 +282,7 @@ public static class PlatformPaths
             Console.WriteLine($"[PlatformPaths] [OK] Characters: {characters}");
             
             // Scan for content and count items
-            int totalLevels = ScanModContent(levels, "levels", new[] { ".fnmm", ".zip", ".rar" });
+            int totalLevels = ScanModContent(levels, "levels", FreeplayMenu.LevelExtensions);
             int totalNoteStyles = ScanModContent(noteStyles, "notestyles", null);
             int totalNoteSplashes = ScanModContent(noteSplashes, "notesplashes", null);
             int totalFonts = ScanModContent(fonts, "fonts", new[] { ".otf", ".ttf" });

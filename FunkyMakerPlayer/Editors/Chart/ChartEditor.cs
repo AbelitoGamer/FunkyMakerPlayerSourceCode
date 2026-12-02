@@ -339,6 +339,7 @@ namespace FunkyMakerPlayer.Editors.Chart
                 try
                 {
                     _level = FnmmLoader.Load(_levelPath);
+                    _level.EnsureSpriteStrips(); // .FML: the editor works on (and saves) strips
                     EnsureMinimumStrumlines(_level);
                     _leftStrumline = _level.Data.Strumlines.Count > 1 ? 1 : 0;
                     _rightStrumline = 0;
@@ -1807,7 +1808,13 @@ namespace FunkyMakerPlayer.Editors.Chart
                 {
                     savePath = savePath.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar) + ".fnmm";
                 }
+                else if (savePath.EndsWith(".fml", StringComparison.OrdinalIgnoreCase))
+                {
+                    // The saver writes the current sprite format, which is .fmp (.fml = atlas sprites only).
+                    savePath = Path.ChangeExtension(savePath, ".fmp");
+                }
                 else if (!savePath.EndsWith(".fnmm", StringComparison.OrdinalIgnoreCase) &&
+                         !savePath.EndsWith(".fmp", StringComparison.OrdinalIgnoreCase) &&
                          !savePath.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))
                 {
                     savePath = Path.ChangeExtension(savePath, ".fnmm");

@@ -546,9 +546,7 @@ public partial class Game1 : Game
 
         string name = raw.Trim();
         string lowerExt = Path.GetExtension(name);
-        if (lowerExt.Equals(".fnmm", StringComparison.OrdinalIgnoreCase) ||
-            lowerExt.Equals(".zip", StringComparison.OrdinalIgnoreCase) ||
-            lowerExt.Equals(".rar", StringComparison.OrdinalIgnoreCase))
+        if (lowerExt.Length > 0 && FreeplayMenu.IsSupportedLevelFile(name))
         {
             name = Path.GetFileNameWithoutExtension(name);
         }
@@ -3247,6 +3245,7 @@ public partial class Game1 : Game
             null, null, null, RtScaleMatrix);
         // Lane underlay first: above the stage, below every HUD element and the notes
         DrawLaneUnderlay();
+        GameplayHudOverlay.LevelMemoryText = LevelMemoryText(); // fork: Settings → Debug → Level Memory
         GameplayHudOverlay.DrawHUD(
             _spriteBatch, _font, _pixel, sw, sh, _rtWidth, _rtHeight,
             _level, _events, _cameraManager, _healthBar, _timerBar,
