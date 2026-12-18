@@ -89,7 +89,9 @@ public sealed class VSliceExportScreen : IEditor
                 _progress = 0.98f;
                 _step = "Guardando .zip...";
 
-                string outDir = Path.GetDirectoryName(_levelPath) ?? ".";
+                string modsDir = PlatformPaths.GetModsBasePath();
+                string parentDir = Path.GetDirectoryName(modsDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? modsDir;
+                string outDir = Path.Combine(parentDir, "vslice_exports");
                 Directory.CreateDirectory(outDir);
                 string rawName = !string.IsNullOrWhiteSpace(level.LevelName) ? level.LevelName : _levelName;
                 string safeName = string.Concat(rawName.Where(c => char.IsLetterOrDigit(c) || c == '_' || c == '-'));
@@ -242,7 +244,7 @@ public sealed class VSliceExportScreen : IEditor
         DrawStr(sb, stepText, new Vector2(cx + (cardW - ss.X) / 2f, barY + barH + UiScale.Px(12, s)), Color.White * 0.85f, stepFont);
 
         string hint = _done
-            ? (_outputPath != null ? $"Guardado: {Path.GetFileName(_outputPath)}   |   ENTER / Click para volver" : "ENTER / Click para volver")
+            ? (_outputPath != null ? $"Guardado en vslice_exports/{Path.GetFileName(_outputPath)}   |   ENTER / Click para volver" : "ENTER / Click para volver")
             : "ESC para cancelar y volver a Tools";
         int hintFont = UiScale.FontPx(13, s);
         var hs = Measure(hint, hintFont);
