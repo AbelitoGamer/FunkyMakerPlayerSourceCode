@@ -705,11 +705,24 @@ public static class FnmmSceneRenderer
             {
                 int n = Math.Min(batch, pageCount - start);
                 var decoded = new (Color[] Pixels, int W, int H)?[n];
+                // One page at a time runs on this (main) thread: keep the loading screen moving while it
+                // decodes, or a slow phone shows a frozen 100 % for the whole page (and Android may ANR).
+                Action<float>? pageTick = null;
+                if (n == 1 && (onProgress != null || onRenderTick != null))
+                {
+                    int page = start;
+                    string step = $"Uploading atlas pages... ({page + 1}/{pageCount})";
+                    pageTick = f =>
+                    {
+                        if (onProgress != null) onProgress(0.8f * (page + f) / pageCount, step);
+                        else onRenderTick!();
+                    };
+                }
                 void Decode(int k)
                 {
                     byte[]? bytes = fml.GetPageBytes(start + k);
                     if (bytes == null) return;
-                    try { decoded[k] = DecodeAtlasPage(bytes, scale); }
+                    try { decoded[k] = AtlasPageDecoder.Decode(bytes, scale, n == 1 ? pageTick : null); }
                     catch (Exception ex)
                     {
                         NoteTextureFailure(ex);
@@ -791,35 +804,6 @@ public static class FnmmSceneRenderer
         long vram = pages.Sum(t => (long)t.Width * t.Height * 4L);
         Console.WriteLine($"[FmlAtlas] {spriteNames.Count} sprite(s), {anims} animation(s) on {pages.Count} page(s), " +
                           $"gpu={vram / (1024f * 1024f):0.#}MB{(reused ? " (pages reused from cache)" : "")} in {sw.ElapsedMilliseconds} ms");
-    }
-
-    private static (Color[] Pixels, int W, int H) DecodeAtlasPage(byte[] png, float scale)
-    {
-        using var ms = new MemoryStream(png, writable: false);
-        var options = new SixLabors.ImageSharp.Formats.DecoderOptions { SkipMetadata = true };
-        using var img = SixLabors.ImageSharp.Image.Load<SixLabors.ImageSharp.PixelFormats.Rgba32>(options, ms);
-        if (scale < 1f)
-        {
-            int nw = Math.Max(1, (int)MathF.Round(img.Width * scale));
-            int nh = Math.Max(1, (int)MathF.Round(img.Height * scale));
-            img.Mutate(ctx => ctx.Resize(nw, nh));
-        }
-        int w = img.Width, h = img.Height;
-        var pixels = new Color[w * h];
-        img.ProcessPixelRows(acc =>
-        {
-            for (int y = 0; y < h; y++)
-            {
-                var row = acc.GetRowSpan(y);
-                int b = y * w;
-                for (int x = 0; x < w; x++)
-                {
-                    var p = row[x];
-                    pixels[b + x] = Color.FromNonPremultiplied(p.R, p.G, p.B, p.A);
-                }
-            }
-        });
-        return (pixels, w, h);
     }
 
     private static AtlasPacker.FrameRect ScaleFrameRect(AtlasPacker.FrameRect r, float s)

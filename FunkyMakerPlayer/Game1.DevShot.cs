@@ -50,6 +50,8 @@ public partial class Game1
     private Point? _devForcedWindow;
     private float _devPauseAt = -1f;
     private bool _devExitOnPause;
+    /// <summary>FMP_OPEN=play: start the song by itself on the loading screen (no pause).</summary>
+    private bool _devAutoPlay;
     private string? _devOnlineSub;
 
     /// <summary>Every update: opens the requested screen once.</summary>
@@ -82,6 +84,7 @@ public partial class Game1
         switch (parts[0].ToLowerInvariant())
         {
             case "level":
+            case "play":
             case "pause":
             case "exit":
                 if (Environment.GetEnvironmentVariable("FMP_LEVEL") is { } lvl && File.Exists(lvl))
@@ -90,6 +93,7 @@ public partial class Game1
                     StartLoadingLevel(lvl);
                     _devPauseAt = parts[0] is "pause" or "exit" ? _devTime + 6f : -1f;
                     _devExitOnPause = parts[0] == "exit";
+                    _devAutoPlay = parts[0] == "play";
                 }
                 break;
             case "arrowcam":

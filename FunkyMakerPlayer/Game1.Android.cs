@@ -50,6 +50,42 @@ public partial class Game1
     }
 
 #if ANDROID
+    private static Javax.Microedition.Khronos.Egl.IEGL10? _egl;
+    private static bool _eglSwapLogged;
+
+    /// <summary>
+    /// Shows what was just drawn to the back buffer now, from inside Update. MonoGame Android only swaps the EGL
+    /// surface after Draw and <c>GraphicsDevice.Present()</c> does nothing there, so progress drawn during long
+    /// main-thread work (RenderLoadingScreen) never reached the screen. The GL context is current on this thread.
+    /// <c>EGLContext.EGL</c> is a Java proxy: it needs <c>JavaCast</c>, a C# cast to IEGL10 fails.
+    /// </summary>
+    private static void SwapAndroidSurfaceNow()
+    {
+        try
+        {
+            var egl = _egl ??= Android.Runtime.Extensions.JavaCast<Javax.Microedition.Khronos.Egl.IEGL10>(
+                Javax.Microedition.Khronos.Egl.EGLContext.EGL);
+            if (egl == null) return;
+            var display = egl.EglGetCurrentDisplay();
+            var surface = egl.EglGetCurrentSurface(Javax.Microedition.Khronos.Egl.EGL10.EglDraw);
+            if (display == null || surface == null || surface.Equals(Javax.Microedition.Khronos.Egl.EGL10.EglNoSurface))
+                return;
+            bool ok = egl.EglSwapBuffers(display, surface);
+            if (!_eglSwapLogged)
+            {
+                _eglSwapLogged = true;
+                Console.WriteLine(ok ? "[Android] Loading screen frames shown through EGL swap"
+                                     : $"[Android] Loading screen EGL swap failed (0x{egl.EglGetError():X})");
+            }
+        }
+        catch (Exception ex)
+        {
+            if (_eglSwapLogged) return;
+            _eglSwapLogged = true;
+            Console.WriteLine($"[Android] Loading screen swap failed: {ex.Message}");
+        }
+    }
+
     private static void SetWindowTouchable(bool touchable)
     {
         try

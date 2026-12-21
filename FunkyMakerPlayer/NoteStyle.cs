@@ -253,6 +253,49 @@ public class NoteStyle
     // When true, should use CodenameNoteRenderer for proper positioning
     public bool IsCodenameEngine { get; set; } = false;
 
+    /// <summary>Loaded from a Nightmare Vision skin JSON (NightmareVisionNoteSkin.cs); drawn by NightmareVisionNoteStyleRenderer.</summary>
+    public bool IsNightmareVision { get; set; }
+
+    /// <summary>Loaded from a Psych Engine (0.7 / 1.0) skin (PsychNoteSkin.cs); drawn by PsychNoteStyleRenderer.</summary>
+    public bool IsPsychEngine { get; set; }
+
+    /// <summary>Loaded from a V-Slice (FunkinCrew/Funkin) note style (VSliceNoteSkin.cs); drawn by VSliceNoteStyleRenderer.</summary>
+    public bool IsVSlice { get; set; }
+
+    /// <summary>Pixel-art note skin (e.g. Psych pixelUI or V-Slice pixel); rendered with PointClamp.</summary>
+    public bool IsPixel { get; set; }
+
+    /// <summary>
+    /// skin.json "antialiasing" (FNF's sprite flag): true = bilinear filtering, false = nearest (crisp pixels);
+    /// null = AUTO (nearest for pixel skins, bilinear otherwise). Only the sampler: unlike IsPixel it does not
+    /// change how a Psych / V-Slice sheet is read or how holds are cut.
+    /// </summary>
+    public bool? Antialiasing { get; set; }
+
+    /// <summary>Draw this style's arrows, strums and holds with point (nearest) sampling.</summary>
+    public bool UsePointSampling => Antialiasing is bool aa ? !aa : IsPixel;
+
+    /// <summary>Optional separate hold scale (V-Slice assets.holdNote.scale); null falls back to NoteScale.</summary>
+    public float? HoldScale { get; set; }
+
+    /// <summary>Whether the hold sheet itself is pixel art (V-Slice assets.holdNote.isPixel); null falls back to IsPixel.</summary>
+    public bool? IsHoldPixel { get; set; }
+
+    /// <summary>Optional hold offset (V-Slice assets.holdNote.offsets).</summary>
+    public Vector2 HoldOffset { get; set; }
+
+    // Animated V-Slice Hold Note Cover sequences (NoteHoldCover.hx: start -> looping hold -> end)
+    public List<AtlasFrame>?[] HoldCoverStartFrames { get; } = new List<AtlasFrame>?[4];
+    public List<AtlasFrame>?[] HoldCoverLoopFrames  { get; } = new List<AtlasFrame>?[4];
+    public List<AtlasFrame>?[] HoldCoverEndFrames   { get; } = new List<AtlasFrame>?[4];
+    public float HoldCoverScale { get; set; } = 1f;
+    public float HoldCoverFps { get; set; } = 24f;
+    public bool HoldCoverIsPixel { get; set; }
+    public Vector2[] HoldCoverPivot { get; } = new Vector2[4];
+    public bool HasHoldCovers => HoldCoverStartFrames.Any(f => f is { Count: > 0 })
+                              || HoldCoverLoopFrames.Any(f => f is { Count: > 0 })
+                              || HoldCoverEndFrames.Any(f => f is { Count: > 0 });
+
     /// <summary>skin.json "strumAlpha": strum opacity (FMM system default 0.85).</summary>
     public float StrumAlpha { get; set; } = 1f;
     /// <summary>skin.json "noteAlpha": note opacity.</summary>
@@ -781,6 +824,29 @@ public class NoteStyle
     /// </summary>
     public static NoteStyle? LoadFromFolder(string folderPath, GraphicsDevice gd)
     {
+        var style = LoadFromFolderCore(folderPath, gd);
+        if (style != null) ReadAntialiasing(style, folderPath);
+        return style;
+    }
+
+    /// <summary>skin.json "antialiasing" for every note system (the filter choice of the ADD ARROWS creator).</summary>
+    private static void ReadAntialiasing(NoteStyle style, string folderPath)
+    {
+        try
+        {
+            string path = CaseInsensitivePaths.Find(folderPath, "skin.json");
+            if (!File.Exists(path)) return;
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(path));
+            if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                doc.RootElement.TryGetProperty("antialiasing", out var aa) &&
+                aa.ValueKind is System.Text.Json.JsonValueKind.True or System.Text.Json.JsonValueKind.False)
+                style.Antialiasing = aa.GetBoolean();
+        }
+        catch { /* unreadable skin.json: keep AUTO */ }
+    }
+
+    private static NoteStyle? LoadFromFolderCore(string folderPath, GraphicsDevice gd)
+    {
         // skin.json "noteSystem": "fmm" → plain images, rotated and tinted per lane
         if (FmmNoteSystem.IsFmmFolder(folderPath))
             return FmmNoteSystem.Load(folderPath, gd);
@@ -788,6 +854,19 @@ public class NoteStyle
         // osu!mania skin (imported .osk): converted into a style (fork, Osu/OsuManiaSkin.cs)
         if (Osu.OsuManiaSkin.IsSkinFolder(folderPath))
             return Osu.OsuManiaSkin.Load(folderPath, gd);
+
+        // Nightmare Vision skin JSON (noteTexture + noteAnimations / receptorAnimations)
+        if (NightmareVisionNoteSkin.IsNmvFolder(folderPath) &&
+            NightmareVisionNoteSkin.Load(folderPath, gd) is { } nmvStyle)
+            return nmvStyle;
+
+        // V-Slice (FunkinCrew/Funkin) note style JSON (funkin.json / pixel.json / data/notestyles/*.json) or bare multi-atlas layout
+        if (VSliceNoteSkin.TryLoad(folderPath, gd) is { } vsliceStyle)
+            return vsliceStyle;
+
+        // Psych Engine (0.7 / 1.0) skin: pixelUI grid (4x5 + 4x2), noteSkins/ subdir, or RGB-masked Sparrow atlas
+        if (PsychNoteSkin.TryLoad(folderPath, gd) is { } psychStyle)
+            return psychStyle;
 
         try
         {
@@ -966,10 +1045,7 @@ public class NoteStyle
                     style.NoteFrames[i, st] = noteAtlas.GetFirstFrame(notePrefixesSkin[i] + st.ToString());
             }
 
-            TryLoadVariantAtlas(folderPath, gd, "negative", style, NoteSkins.Negative, overwriteExisting: true);
-            TryLoadVariantAtlas(folderPath, gd, "badnote", style, NoteSkins.Negative, overwriteExisting: false);
-            TryLoadVariantAtlas(folderPath, gd, "positive", style, NoteSkins.Positive, overwriteExisting: true);
-            TryLoadVariantAtlas(folderPath, gd, "goodnote", style, NoteSkins.Positive, overwriteExisting: false);
+            LoadVariantAtlases(folderPath, gd, style);
 
             // ── Find receptor PNG+XML ─────────────────────────────────────────
             string? recPng = null, recXml = null;
@@ -1187,16 +1263,20 @@ public class NoteStyle
                     string[] holdColors = { "purple", "blue", "green", "red" };
                     for (int i = 0; i < 4; i++)
                     {
+                        // " hold" alone also matches "<color> hold end": only use it if it is not the end cap
+                        var looseHold = noteAtlas.GetFirstFrame(holdColors[i] + " hold");
+                        if (looseHold != null && looseHold.Name.Contains(" hold end", StringComparison.OrdinalIgnoreCase))
+                            looseHold = null;
                         style.HoldPieceFrames[i] = noteAtlas.GetFirstFrame(holdColors[i] + " hold piece")
                                                 ?? noteAtlas.GetFirstFrame(holdColors[i] + "holdpiece")
-                                                ?? noteAtlas.GetFirstFrame(holdColors[i] + " hold");
-                        
-                        style.HoldEndFrames[i] = noteAtlas.GetFirstFrame(holdColors[i] + " hold end")
+                                                ?? looseHold;
+
+                        // Codename Note.hx: lane 0 tries the vanilla typo "pruple end hold" first,
+                        // then "purple hold end"
+                        style.HoldEndFrames[i] = (i == 0 ? noteAtlas.GetFirstFrame("pruple end hold") : null)
+                                              ?? noteAtlas.GetFirstFrame(holdColors[i] + " hold end")
                                               ?? noteAtlas.GetFirstFrame(holdColors[i] + "holdend")
                                               ?? noteAtlas.GetFirstFrame(holdColors[i] + " end hold");
-                        
-                        if (i == 0 && style.HoldEndFrames[i] == null)
-                            style.HoldEndFrames[i] = noteAtlas.GetFirstFrame("pruple end hold");
                         
                         Console.WriteLine($"  {holdColors[i]}: piece={style.HoldPieceFrames[i]?.Name ?? "NULL"}, end={style.HoldEndFrames[i]?.Name ?? "NULL"}");
                         
@@ -1419,7 +1499,9 @@ public class NoteStyle
                 // or an FMM-system folder (skin.json "noteSystem": "fmm", plain PNGs)
                 bool hasPng = CaseInsensitivePaths.HasFileWithExtension(dir, ".png");
                 bool hasXml = CaseInsensitivePaths.HasFileWithExtension(dir, ".xml");
-                if ((hasPng && hasXml) || FmmNoteSystem.IsFmmFolder(dir) || Osu.OsuManiaSkin.IsSkinFolder(dir))
+                if ((hasPng && hasXml) || FmmNoteSystem.IsFmmFolder(dir) || Osu.OsuManiaSkin.IsSkinFolder(dir)
+                    || NightmareVisionNoteSkin.IsNmvFolder(dir) || VSliceNoteSkin.IsVSliceFolder(dir)
+                    || PsychNoteSkin.IsPsychFolder(dir))
                     styles.Add(name);
             }
         }
@@ -1520,6 +1602,15 @@ public class NoteStyle
                string.Equals(stem, "positive", StringComparison.OrdinalIgnoreCase) ||
                string.Equals(stem, "badnote", StringComparison.OrdinalIgnoreCase) ||
                string.Equals(stem, "goodnote", StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>Dedicated X / O atlases of a style folder: negative / badnote, positive / goodnote.</summary>
+    internal static void LoadVariantAtlases(string folderPath, GraphicsDevice gd, NoteStyle style)
+    {
+        TryLoadVariantAtlas(folderPath, gd, "negative", style, NoteSkins.Negative, overwriteExisting: true);
+        TryLoadVariantAtlas(folderPath, gd, "badnote", style, NoteSkins.Negative, overwriteExisting: false);
+        TryLoadVariantAtlas(folderPath, gd, "positive", style, NoteSkins.Positive, overwriteExisting: true);
+        TryLoadVariantAtlas(folderPath, gd, "goodnote", style, NoteSkins.Positive, overwriteExisting: false);
     }
 
     private static void TryLoadVariantAtlas(string folderPath, GraphicsDevice gd, string stem, NoteStyle style, int skinType, bool overwriteExisting = false)

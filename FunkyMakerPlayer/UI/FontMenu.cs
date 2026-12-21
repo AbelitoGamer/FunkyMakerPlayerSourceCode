@@ -105,7 +105,14 @@ public class FontMenu : IScreenOverlay
         public bool IsFolder;
     }
     private PendingAndroidPick? _pendingPick;
-    private (EditField Field, string Value)? _pendingAndroidText;
+    // A class, not a (EditField, string)? tuple: Interlocked.Exchange<T> only takes reference types, primitives
+    // and enums; with a struct it throws NotSupportedException (crashed opening Fonts on 32-bit Android).
+    private sealed class PendingAndroidText
+    {
+        public EditField Field;
+        public string Value = "";
+    }
+    private PendingAndroidText? _pendingAndroidText;
 #endif
 
     public FontMenu(Texture2D pixel, SpriteFont font, FontRenderer? fontRenderer = null)
@@ -273,8 +280,9 @@ public class FontMenu : IScreenOverlay
         }
 
         var readyText = Interlocked.Exchange(ref _pendingAndroidText, null);
-        if (readyText is { } txt)
+        if (readyText != null)
         {
+            var txt = readyText;
             if (txt.Field == EditField.Name && txt.Value.Length > 0)
                 _fontName = txt.Value.Trim();
             else if (txt.Field == EditField.SampleText && txt.Value.Trim().Length > 0)
@@ -508,7 +516,8 @@ public class FontMenu : IScreenOverlay
             string? entered = await TextEntry.PromptAsync(title, prompt, cur, password: false);
             _androidPickerBusy = false;
             if (entered != null)
-                Interlocked.Exchange(ref _pendingAndroidText, (field, entered.Length == 0 ? " " : entered));
+                Interlocked.Exchange(ref _pendingAndroidText,
+                    new PendingAndroidText { Field = field, Value = entered.Length == 0 ? " " : entered });
         });
     }
 #endif

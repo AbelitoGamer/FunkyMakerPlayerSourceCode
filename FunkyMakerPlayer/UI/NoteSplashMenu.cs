@@ -962,7 +962,10 @@ public class NoteSplashMenu : IScreenOverlay
         var info = new List<(string text, bool small)>();
         if (style != null && style.HasTextures)
         {
-            info.Add(("Type: Codename", false));
+            string typeLabel = style.IsVSlice ? (style.IsPixel ? "Type: V-Slice (Pixel)" : "Type: V-Slice")
+                : style.IsPsychEngine ? "Type: Psych Engine"
+                : "Type: Codename";
+            info.Add((typeLabel, false));
             info.Add(($"FPS: {style.AnimationFps:0.##}", false));
             info.Add(($"Length: {style.Duration:F2}s", false));
             info.Add(($"Scale: {style.Scale:F2}x", false));
@@ -1007,12 +1010,22 @@ public class NoteSplashMenu : IScreenOverlay
                 var frame = style.FrameAt(_animLane, _animTimer, _animVariant);
                 if (frame != null)
                 {
+                    if (style.IsPixel)
+                    {
+                        spriteBatch.End();
+                        spriteBatch.Begin(samplerState: SamplerState.PointClamp);
+                    }
                     float splashScale = style.Scale;
                     Color tint = style.TintFor(_animLane, laneColors[_animLane]) * style.AlphaAt(_animLane, _animTimer, _animVariant);
                     float drawX = previewCx - frame.FrameW * splashScale / 2f + (-frame.OffsetX + style.OffsetX[_animLane]) * splashScale;
                     float drawY = previewCy - frame.FrameH * splashScale / 2f + (-frame.OffsetY + style.OffsetY[_animLane]) * splashScale;
                     spriteBatch.Draw(frame.Texture, new Vector2(drawX, drawY), frame.Source, tint,
                         0f, Vector2.Zero, splashScale, SpriteEffects.None, 0f);
+                    if (style.IsPixel)
+                    {
+                        spriteBatch.End();
+                        spriteBatch.Begin(samplerState: SamplerState.LinearClamp);
+                    }
                 }
             }
             else

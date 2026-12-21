@@ -979,6 +979,52 @@ public static class AtlasPacker
     private static uint ReadUInt32BE(byte[] b, int off) =>
         ((uint)b[off] << 24) | ((uint)b[off + 1] << 16) | ((uint)b[off + 2] << 8) | b[off + 3];
 
+    /// <summary>Receives one decoded PNG row (straight, not premultiplied, alpha). The span is reused for the next row.</summary>
+    internal delegate void PngRowHandler(int y, ReadOnlySpan<Rgba32> row);
+
+    /// <summary>
+    /// True if <paramref name="png"/> is a PNG that <see cref="StreamPngRows"/> can decode (8-bit, non-interlaced),
+    /// with its size. Only walks the chunk headers.
+    /// </summary>
+    internal static bool TryGetStreamablePngSize(byte[] png, out int width, out int height)
+    {
+        width = height = 0;
+        if (!TryParseStreamingPngHeader(png, out var h)) return false;
+        width = h.Width;
+        height = h.Height;
+        return true;
+    }
+
+    /// <summary>
+    /// Decodes a PNG one row at a time (only a few rows of memory, never the whole image; .FML atlas pages
+    /// on 32-bit phones). Throws if the PNG is not streamable (check <see cref="TryGetStreamablePngSize"/>) or is damaged.
+    /// </summary>
+    internal static void StreamPngRows(byte[] png, PngRowHandler onRow)
+    {
+        if (!TryParseStreamingPngHeader(png, out var h))
+            throw new InvalidDataException("PNG can't be streamed (not 8-bit non-interlaced)");
+        int stride = h.Width * h.BytesPerPixel;
+        using var idatStream = new PngIdatConcatStream(png, h.IdatChunks);
+        using var zlib = new ZLibStream(idatStream, CompressionMode.Decompress);
+        byte[] rawLine = new byte[1 + stride];
+        byte[] prev = new byte[stride];
+        byte[] curr = new byte[stride];
+        Rgba32[]? row = h.ColorType == 6 ? null : new Rgba32[h.Width];
+        for (int y = 0; y < h.Height; y++)
+        {
+            ReadExact(zlib, rawLine, 0, rawLine.Length);
+            UnfilterScanline(rawLine, prev, curr, stride, h.BytesPerPixel);
+            if (row == null)
+                onRow(y, MemoryMarshal.Cast<byte, Rgba32>(curr.AsSpan(0, stride)));
+            else
+            {
+                ConvertScanlineToRgba(curr, row, h.Width, h);
+                onRow(y, row);
+            }
+            (prev, curr) = (curr, prev);
+        }
+    }
+
     /// <summary>
     /// Zero-frame-RAM streaming PNG pre-scan: streams scanlines through ZLib without allocating any
     /// per-frame pixel buffers, computing each frame's exact tight non-transparent bounding box and a

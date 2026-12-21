@@ -305,6 +305,31 @@ public static class OggLoader
     /// (eliminating MemoryStream doubling + ToArray double-copy spikes) with optional on-the-fly
     /// linear resampling and stereo-to-mono downmix.
     /// </summary>
+    /// <summary>
+    /// Optional: called on the decoding thread about every 100 ms with the decoded fraction (0..1) while a
+    /// song decodes there. <c>SetupLevel</c> sets it to keep the loading screen moving (a long song takes
+    /// several seconds on 32-bit phones). Thread-static so a background decode never calls it.
+    /// </summary>
+    [ThreadStatic] internal static Action<float>? DecodeProgress;
+
+    /// <summary>Wraps a sample reader so it reports <see cref="DecodeProgress"/> (no-op when unset).</summary>
+    internal static Func<float[], int, int, int> WithDecodeProgress(Func<float[], int, int, int> read, Func<float> fraction)
+    {
+        var cb = DecodeProgress;
+        if (cb == null) return read;
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        return (buf, off, cnt) =>
+        {
+            int n = read(buf, off, cnt);
+            if (sw.ElapsedMilliseconds >= 100)
+            {
+                sw.Restart();
+                try { cb(Math.Clamp(fraction(), 0f, 1f)); } catch { }
+            }
+            return n;
+        };
+    }
+
     internal static byte[] DecodeFloatStreamToPcm(
         Func<float[], int, int, int> readFloats,
         int srcRate,
@@ -469,8 +494,10 @@ public static class OggLoader
                 $"(est {estFullPcmBytes / (1024f * 1024f):0.#}MB) -> {dstRate}Hz {dstChannels}ch");
         }
 
+        long totalSamples = reader.TotalSamples;
         pcmData = DecodeFloatStreamToPcm(
-            (buf, off, cnt) => reader.ReadSamples(buf, off, cnt),
+            WithDecodeProgress((buf, off, cnt) => reader.ReadSamples(buf, off, cnt),
+                () => totalSamples > 0 ? reader.SamplePosition / (float)totalSamples : 0f),
             srcRate, srcChannels, dstRate, dstChannels);
 
         sampleRate = dstRate;

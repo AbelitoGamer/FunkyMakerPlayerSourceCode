@@ -59,6 +59,21 @@ public static class DefaultMods
         name.Equals(NoteStyleName, StringComparison.OrdinalIgnoreCase) ||
         name.Equals(LegacyNoteStyleName, StringComparison.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// A note style shipped with the game (the default and the other skins in DefaultMods/notestyles).
+    /// EnsureInstalled copies back any of their files that are missing at every start, so the ARROWS
+    /// menu neither deletes nor edits them (a deleted or rebuilt one would come back mixed).
+    /// </summary>
+    public static bool IsShippedNoteStyle(string? name)
+    {
+        if (IsDefaultNoteStyle(name)) return true;
+        EnsureInstalled();
+        string? root = _bundledRoot;
+        if (root == null || name!.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0) return false;
+        try { return Directory.Exists(Path.Combine(root, "notestyles", name)); }
+        catch { return false; }
+    }
+
     /// <summary>Name shown for the default countdown in menus (its folder / setting value stay "Default").</summary>
     public const string CountdownDisplayName = "FMM (Default)";
 

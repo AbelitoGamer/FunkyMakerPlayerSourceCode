@@ -315,6 +315,7 @@ public partial class Game1
             {
                 _loadingScreen.CurrentStep = "Creating GPU textures...";
                 _loadingScreen.LoadingProgress = 0.0f;
+                RenderLoadingScreen(); // replace the loader's "Complete! (100%)" right away
             }
 
             // Reset scene objects to their initial state (undo any event mutations from previous run)
@@ -948,9 +949,24 @@ public partial class Game1
             _music?.Dispose();
             _musicPcm = null;
 
-            // Decode .ogg with PCM data for seek capability
-            _music = AudioDecoder.LoadWithPcm(_level.MusicData,
-                out byte[] pcm, out int sampleRate, out int channels);
+            // Decode .ogg with PCM data for seek capability (progress keeps the loading screen moving)
+            byte[] pcm;
+            int sampleRate, channels;
+            if (_loadingScreen != null)
+                OggLoader.DecodeProgress = f =>
+                {
+                    if (_loadingScreen == null) return;
+                    _loadingScreen.LoadingProgress = 0.96f + 0.035f * f;
+                    RenderLoadingScreen();
+                };
+            try
+            {
+                _music = AudioDecoder.LoadWithPcm(_level.MusicData, out pcm, out sampleRate, out channels);
+            }
+            finally
+            {
+                OggLoader.DecodeProgress = null;
+            }
             
             _musicSampleRate = sampleRate;
             _musicChannels   = channels;
@@ -1122,14 +1138,19 @@ public partial class Game1
             (int)Math.Min(255, best.B * scale));
     }
 
+    private readonly System.Diagnostics.Stopwatch _loadingRenderClock = new();
+
     /// <summary>
-    /// Force render the loading screen immediately (used during SetupLevel to keep Android responsive)
+    /// Draws and shows one loading-screen frame from inside long main-thread work (SetupLevel), where the game
+    /// loop can't draw. At most ~30 per second: every present may wait for vsync (16 ms on phones).
     /// </summary>
     private void RenderLoadingScreen()
     {
         if (_isMultiplayerMatch)
             NetworkManager.Instance.PumpKeepAliveDuringLoad();
         if (_loadingScreen == null) return;
+        if (_loadingRenderClock.IsRunning && _loadingRenderClock.ElapsedMilliseconds < 33) return;
+        _loadingRenderClock.Restart();
         
         try
         {
@@ -1157,6 +1178,12 @@ public partial class Game1
                 
                 // Present immediately to show progress
                 GraphicsDevice.Present();
+#if ANDROID
+                // GraphicsDevice.Present() doesn't swap on Android (MonoGame swaps the EGL surface itself after
+                // Draw), so without this the screen kept the last real frame, "Complete! (100%)", until the level
+                // was ready.
+                SwapAndroidSurfaceNow();
+#endif
             }
             
 #if ANDROID

@@ -48,6 +48,7 @@ public partial class FreeplayMenu
     private static readonly string[] CreditBuiltWithAgents =
     {
         "Claude (Anthropic)",
+        "Gemini (Google)",
     };
 
     private static string? _creditsAssetsRoot;

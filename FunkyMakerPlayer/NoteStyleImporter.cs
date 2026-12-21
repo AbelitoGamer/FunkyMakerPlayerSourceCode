@@ -16,7 +16,7 @@ namespace FunkyMakerPlayer;
 /// Imports custom arrow note styles (Funky Maker plain-image skins and Codename PNG+XML atlases)
 /// from archives (.zip / .rar), loose multi-selected files, or folders into mods/notestyles/.
 /// </summary>
-public static class NoteStyleImporter
+public static partial class NoteStyleImporter
 {
     public readonly record struct ImportResult(bool Success, string? StyleName, NoteSystemKind Kind, string Message);
 
@@ -71,6 +71,88 @@ public static class NoteStyleImporter
             },
             StrumColor = new[] { 255, 255, 255 },
         };
+
+        /// <summary>
+        /// Nightmare Vision: sizes come from the skin JSON (Auto), holds are opaque (Note.hx sustain alpha 1),
+        /// and the lane colours are the main (r) colour of each lane's arrowRGB, NMV's defaults until a JSON
+        /// is picked.
+        /// </summary>
+        public static SkinOptions DefaultForNmv()
+        {
+            var rgb = NightmareVisionNoteSkin.ReadArrowRgb(null);
+            return new SkinOptions
+            {
+                NoteScale = null,
+                ReceptorScale = null,
+                NoteAlpha = 1.0f,
+                StrumAlpha = 1.0f,
+                HoldAlpha = 1.0f,
+                ColorizeByLane = false,
+                AnimFps = 24f,
+                NoteColors = Enumerable.Range(0, 4).Select(l => new[] { (int)rgb[l, 0].R, rgb[l, 0].G, rgb[l, 0].B }).ToArray(),
+                StrumColor = new[] { 255, 255, 255 },
+            };
+        }
+
+        /// <summary>
+        /// Psych Engine: 0.7 scale (Auto), sustain alpha 0.6 (Note.hx), lane colours = r of
+        /// ClientPrefs.arrowRGB, RGB shader decided from the sheet (UseRgbShader null = auto-detect).
+        /// </summary>
+        public static SkinOptions DefaultForPsych() => new()
+        {
+            NoteScale = null,
+            ReceptorScale = null,
+            NoteAlpha = 1.0f,
+            StrumAlpha = 1.0f,
+            HoldAlpha = 0.6f,
+            UseRgbShader = null,
+            NoteColors = Enumerable.Range(0, 4).Select(l =>
+            {
+                uint c = PsychNoteSkin.DefaultRgb[l, 0];
+                return new[] { (int)(c >> 16) & 0xFF, (int)(c >> 8) & 0xFF, (int)c & 0xFF };
+            }).ToArray(),
+            StrumColor = new[] { 255, 255, 255 },
+        };
+
+        /// <summary>V-Slice: scales from the NoteStyle JSON (0.7), sustain alpha 1 (SustainTrail), no lane tint.</summary>
+        public static SkinOptions DefaultForVSlice()
+        {
+            var o = DefaultForAtlas();
+            o.HoldAlpha = 1.0f;
+            return o;
+        }
+
+        /// <summary>Psych only: null = auto-detect RGB-masked sheets, true / false = force the RGB shader.</summary>
+        public bool? UseRgbShader { get; set; }
+
+        /// <summary>Arrow filtering written as skin.json "antialiasing": null = AUTO, true = bilinear, false = pixel.</summary>
+        public bool? Antialiasing { get; set; }
+    }
+
+    /// <summary>Which engine an Atlas XML skin made in the creator is for (each needs different files).</summary>
+    public enum AtlasEngineKind { Codename, NightmareVision, Psych, VSlice }
+
+    /// <summary>
+    /// Files for an engine skin made in the creator. Main = the note atlas (NMV noteTexture, Psych NOTE_assets,
+    /// V-Slice notes). SkinJson = NMV noteskin JSON or V-Slice NoteStyle JSON (optional). Strum* / HoldPng =
+    /// V-Slice noteStrumline atlas and 8-column NOTE_hold_assets (optional).
+    /// </summary>
+    public sealed class EngineSlots
+    {
+        public AtlasEngineKind Engine { get; set; }
+        public string SkinName { get; set; } = "";
+        public string? MainPng { get; set; }
+        public string? MainXml { get; set; }
+        public string? SkinJson { get; set; }
+        public string? StrumPng { get; set; }
+        public string? StrumXml { get; set; }
+        public string? HoldPng { get; set; }
+        public string? NegativePng { get; set; }
+        public string? NegativeXml { get; set; }
+        public string? PositivePng { get; set; }
+        public string? PositiveXml { get; set; }
+        public List<string> MissSounds { get; } = new();
+        public SkinOptions Options { get; set; } = SkinOptions.DefaultForNmv();
     }
 
     public sealed class FmmSlots
@@ -110,7 +192,7 @@ public static class NoteStyleImporter
 
     private static readonly HashSet<string> AllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".png", ".xml", ".json", ".ogg", ".wav", ".mp3"
+        ".png", ".xml", ".json", ".txt", ".ogg", ".wav", ".mp3"
     };
 
     private static readonly HashSet<string> OsuAllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
@@ -230,6 +312,222 @@ public static class NoteStyleImporter
         }
     }
 
+    /// <summary>
+    /// Creates a Nightmare Vision, Psych Engine or V-Slice note style from the creator's slots: the files are
+    /// laid out by <see cref="StageEngineSkin"/> (the same folder the creator previews) and imported.
+    /// </summary>
+    public static ImportResult CreateEngineSkin(EngineSlots slots, GraphicsDevice gd)
+    {
+        string staging = CreateTempDir("fmp_ns_eng_");
+        try
+        {
+            string? error = StageEngineSkin(slots, staging, includeSounds: true);
+            if (error != null) return new ImportResult(false, null, NoteSystemKind.Atlas, error);
+            string preferred = !string.IsNullOrWhiteSpace(slots.SkinName)
+                ? slots.SkinName
+                : (GuessStyleNameFromFiles(new[] { slots.MainPng! }) ?? "Custom " + EngineLabel(slots.Engine));
+            return ImportPreparedDirectory(staging, gd, preferred, allowSinglePngAsNote: false);
+        }
+        catch (Exception ex)
+        {
+            return new ImportResult(false, null, NoteSystemKind.Atlas, $"Failed to create {EngineLabel(slots.Engine)} skin: {ex.Message}");
+        }
+        finally
+        {
+            TryDeleteDir(staging);
+        }
+    }
+
+    private static string EngineLabel(AtlasEngineKind e) => e switch
+    {
+        AtlasEngineKind.NightmareVision => "Nightmare Vision",
+        AtlasEngineKind.Psych => "Psych Engine",
+        AtlasEngineKind.VSlice => "V-Slice",
+        _ => "Codename",
+    };
+
+    /// <summary>
+    /// Writes an engine skin folder into <paramref name="dir"/> the way each loader expects it, or returns
+    /// what is missing. Shared by CREATE and the creator's live preview (which loads the folder with
+    /// <see cref="NoteStyle.LoadFromFolder"/>, so the preview is what the game will draw).
+    /// <list type="bullet">
+    /// <item>Nightmare Vision: the atlas + noteskin.json (the user's JSON or {} with <c>noteTexture</c> = the
+    /// atlas, <c>arrowRGB</c> r = the lane colours, g / b kept; signed ARGB ints as NMV writes them).</item>
+    /// <item>Psych: the atlas (NOTE_assets) + skin.json <c>"engine": "psych"</c>, <c>arrowRGB</c> and
+    /// <c>useRGBShader</c> when forced (PsychNoteSkin.ReadConfig).</item>
+    /// <item>V-Slice: notes.png/.xml, noteStrumline.png/.xml, NOTE_hold_assets.png and notestyle.json (the
+    /// user's NoteStyle JSON with its asset paths pointed at those files, or one like funkin.json).</item>
+    /// </list>
+    /// Every engine also gets negative / positive atlases, miss sounds and a skin.json with sizes (when not
+    /// Auto), alphas, strum colour and X/O tints.
+    /// </summary>
+    public static string? StageEngineSkin(EngineSlots slots, string dir, bool includeSounds)
+    {
+        static bool Has(string? p) => !string.IsNullOrWhiteSpace(p) && File.Exists(p);
+        if (!Has(slots.MainPng) || !Has(slots.MainXml))
+            return "The note atlas needs both PNG and XML.";
+        if (!string.IsNullOrWhiteSpace(slots.SkinJson) && !File.Exists(slots.SkinJson))
+            return "The JSON file no longer exists.";
+        bool hasNeg = Has(slots.NegativePng);
+        if (hasNeg != Has(slots.NegativeXml))
+            return "Damage notes (X) need both PNG and XML (or clear both).";
+        bool hasPos = Has(slots.PositivePng);
+        if (hasPos != Has(slots.PositiveXml))
+            return "Good notes (O) need both PNG and XML (or clear both).";
+        bool hasStrum = slots.Engine == AtlasEngineKind.VSlice && Has(slots.StrumPng);
+        if (slots.Engine == AtlasEngineKind.VSlice && hasStrum != Has(slots.StrumXml))
+            return "The strumline atlas needs both PNG and XML (or clear both).";
+
+        Directory.CreateDirectory(dir);
+        if (hasNeg)
+        {
+            File.Copy(slots.NegativePng!, Path.Combine(dir, "negative.png"), overwrite: true);
+            File.Copy(slots.NegativeXml!, Path.Combine(dir, "negative.xml"), overwrite: true);
+        }
+        if (hasPos)
+        {
+            File.Copy(slots.PositivePng!, Path.Combine(dir, "positive.png"), overwrite: true);
+            File.Copy(slots.PositiveXml!, Path.Combine(dir, "positive.xml"), overwrite: true);
+        }
+        if (includeSounds) CopyMissAudios(slots.MissSounds, dir);
+
+        var opt = slots.Options;
+        var extra = new JsonObject();
+        JsonObject? userJson = null;
+        if (!string.IsNullOrWhiteSpace(slots.SkinJson))
+        {
+            try { userJson = JsonNode.Parse(File.ReadAllText(slots.SkinJson)) as JsonObject; }
+            catch (Exception ex) { return $"The JSON could not be read: {ex.Message}"; }
+            if (userJson == null) return "The JSON is not an object.";
+        }
+
+        string stem = SanitizeFolderName(Path.GetFileNameWithoutExtension(slots.MainPng!));
+        if (string.IsNullOrWhiteSpace(stem) || IsReservedAtlasName(stem + ".png")) stem = "NOTE_assets";
+
+        switch (slots.Engine)
+        {
+            case AtlasEngineKind.NightmareVision:
+            {
+                File.Copy(slots.MainPng!, Path.Combine(dir, stem + ".png"), overwrite: true);
+                File.Copy(slots.MainXml!, Path.Combine(dir, stem + ".xml"), overwrite: true);
+                var skin = userJson ?? new JsonObject();
+                skin["noteTexture"] = stem;
+                var rgb = NightmareVisionNoteSkin.ReadArrowRgb(slots.SkinJson);
+                var arrowRgb = new JsonArray();
+                for (int lane = 0; lane < 4; lane++)
+                {
+                    int[] main = opt.NoteColors[lane];
+                    arrowRgb.Add(new JsonObject
+                    {
+                        ["r"] = FlxColorInt(main[0], main[1], main[2]),
+                        ["g"] = FlxColorInt(rgb[lane, 1].R, rgb[lane, 1].G, rgb[lane, 1].B),
+                        ["b"] = FlxColorInt(rgb[lane, 2].R, rgb[lane, 2].G, rgb[lane, 2].B),
+                    });
+                }
+                skin["arrowRGB"] = arrowRgb;
+                WriteJson(Path.Combine(dir, "noteskin.json"), skin);
+                break;
+            }
+            case AtlasEngineKind.Psych:
+            {
+                // Psych finds NOTE_assets*.png first; any other name still loads with the "engine" marker
+                File.Copy(slots.MainPng!, Path.Combine(dir, stem + ".png"), overwrite: true);
+                File.Copy(slots.MainXml!, Path.Combine(dir, stem + ".xml"), overwrite: true);
+                extra["engine"] = "psych";
+                if (opt.UseRgbShader is bool forced) extra["useRGBShader"] = forced;
+                var arrowRgb = new JsonArray();
+                for (int lane = 0; lane < 4; lane++)
+                {
+                    uint g = PsychNoteSkin.DefaultRgb[lane, 1], b = PsychNoteSkin.DefaultRgb[lane, 2];
+                    arrowRgb.Add(new JsonArray(ToHex(opt.NoteColors[lane]), $"#{g:X6}", $"#{b:X6}"));
+                }
+                extra["arrowRGB"] = arrowRgb;
+                break;
+            }
+            case AtlasEngineKind.VSlice:
+            {
+                File.Copy(slots.MainPng!, Path.Combine(dir, "notes.png"), overwrite: true);
+                File.Copy(slots.MainXml!, Path.Combine(dir, "notes.xml"), overwrite: true);
+                if (hasStrum)
+                {
+                    File.Copy(slots.StrumPng!, Path.Combine(dir, "noteStrumline.png"), overwrite: true);
+                    File.Copy(slots.StrumXml!, Path.Combine(dir, "noteStrumline.xml"), overwrite: true);
+                }
+                bool hasHold = Has(slots.HoldPng);
+                if (hasHold) File.Copy(slots.HoldPng!, Path.Combine(dir, "NOTE_hold_assets.png"), overwrite: true);
+
+                var style = userJson ?? DefaultVSliceNoteStyle(string.IsNullOrWhiteSpace(slots.SkinName) ? "Custom" : slots.SkinName);
+                if (style["assets"] is not JsonObject assets) style["assets"] = assets = new JsonObject();
+                JsonObject Section(string key)
+                {
+                    if (assets[key] is not JsonObject o) assets[key] = o = new JsonObject();
+                    return o;
+                }
+                Section("note")["assetPath"] = "notes";
+                Section("noteStrumline")["assetPath"] = hasStrum ? "noteStrumline" : "notes";
+                if (hasHold) Section("holdNote")["assetPath"] = "NOTE_hold_assets";
+                WriteJson(Path.Combine(dir, "notestyle.json"), style);
+                if (!opt.NoteColors.All(c => c.All(v => v == 255)))
+                    extra["noteColors"] = new JsonArray(opt.NoteColors.Select(c => (JsonNode)ToHex(c)).ToArray());
+                break;
+            }
+            default:
+                return "Codename skins are created with CreateAtlasFromSlots.";
+        }
+
+        if (opt.NoteScale is > 0.01f) extra["noteScale"] = MathF.Round(opt.NoteScale.Value, 4);
+        if (opt.ReceptorScale is > 0.01f) extra["receptorScale"] = MathF.Round(opt.ReceptorScale.Value, 4);
+        extra["noteAlpha"] = MathF.Round(Math.Clamp(opt.NoteAlpha, 0f, 1f), 3);
+        extra["strumAlpha"] = MathF.Round(Math.Clamp(opt.StrumAlpha, 0f, 1f), 3);
+        extra["holdAlpha"] = MathF.Round(Math.Clamp(opt.HoldAlpha, 0f, 1f), 3);
+        extra["strumColor"] = ToHex(opt.StrumColor);
+        extra["tintNegative"] = ToHex(opt.TintNegative);
+        extra["tintPositive"] = ToHex(opt.TintPositive);
+        if (opt.Antialiasing is bool aa) extra["antialiasing"] = aa;
+        WriteJson(Path.Combine(dir, "skin.json"), extra);
+        return null;
+    }
+
+    private static void WriteJson(string path, JsonNode node)
+        => File.WriteAllText(path, node.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
+
+    /// <summary>A NoteStyle JSON like funkin.assets preload/data/notestyles/funkin.json (notes, strumline, holds).</summary>
+    private static JsonObject DefaultVSliceNoteStyle(string name)
+    {
+        string[] dirs = { "left", "down", "up", "right" };
+        string[] caps = { "Left", "Down", "Up", "Right" };
+        var noteData = new JsonObject();
+        var strumData = new JsonObject();
+        for (int i = 0; i < 4; i++)
+        {
+            noteData[dirs[i]] = new JsonObject { ["prefix"] = "note" + caps[i] };
+            strumData[dirs[i] + "Static"] = new JsonObject { ["prefix"] = "static" + caps[i] + "0" };
+            strumData[dirs[i] + "Press"] = new JsonObject { ["prefix"] = "press" + caps[i] + "0" };
+            strumData[dirs[i] + "Confirm"] = new JsonObject { ["prefix"] = "confirm" + caps[i] + "0" };
+            strumData[dirs[i] + "ConfirmHold"] = new JsonObject { ["prefix"] = "confirm" + caps[i] + "0" };
+        }
+        return new JsonObject
+        {
+            ["version"] = "1.1.0",
+            ["name"] = name,
+            ["author"] = "",
+            ["fallback"] = "funkin",
+            ["assets"] = new JsonObject
+            {
+                ["note"] = new JsonObject { ["assetPath"] = "notes", ["scale"] = 0.7, ["data"] = noteData },
+                ["noteStrumline"] = new JsonObject
+                {
+                    ["assetPath"] = "noteStrumline", ["scale"] = 0.7, ["offsets"] = new JsonArray(0, 0), ["data"] = strumData
+                },
+                ["holdNote"] = new JsonObject { ["assetPath"] = "NOTE_hold_assets", ["scale"] = 0.7, ["data"] = new JsonObject() },
+            },
+        };
+    }
+
+    /// <summary>FlxColor as NMV writes it in JSON: opaque ARGB as a signed 32-bit integer.</summary>
+    private static int FlxColorInt(int r, int g, int b)
+        => unchecked((int)(0xFF000000u | ((uint)Math.Clamp(r, 0, 255) << 16) | ((uint)Math.Clamp(g, 0, 255) << 8) | (uint)Math.Clamp(b, 0, 255)));
+
     private static void CopyIfExists(string? sourcePath, string destPath)
     {
         if (!string.IsNullOrWhiteSpace(sourcePath) && File.Exists(sourcePath))
@@ -296,6 +594,7 @@ public static class NoteStyleImporter
             Math.Clamp(opt.TintNegative.Length > 0 ? opt.TintNegative[0] : 255, 0, 255),
             Math.Clamp(opt.TintNegative.Length > 1 ? opt.TintNegative[1] : 50, 0, 255),
             Math.Clamp(opt.TintNegative.Length > 2 ? opt.TintNegative[2] : 50, 0, 255));
+        if (opt.Antialiasing is bool aa) obj["antialiasing"] = aa;
         obj["tintPositive"] = new JsonArray(
             Math.Clamp(opt.TintPositive.Length > 0 ? opt.TintPositive[0] : 0, 0, 255),
             Math.Clamp(opt.TintPositive.Length > 1 ? opt.TintPositive[1] : 200, 0, 255),
@@ -439,17 +738,21 @@ public static class NoteStyleImporter
             }
             else
             {
-                NormalizeAtlasDirectory(normalized);
+                if (!VSliceNoteSkin.IsVSliceFolder(normalized) && !PsychNoteSkin.IsPsychFolder(normalized) && !NightmareVisionNoteSkin.IsNmvFolder(normalized))
+                    NormalizeAtlasDirectory(normalized);
                 if (string.IsNullOrWhiteSpace(chosenName))
                     chosenName = GuessStyleNameFromFiles(Directory.GetFiles(normalized)) ?? "Custom Atlas";
             }
 
             string stylesRoot = PlatformPaths.GetNoteStylesPath();
             Directory.CreateDirectory(stylesRoot);
-            string finalName = PickUniqueStyleName(stylesRoot, chosenName);
+            // SAVE of an edited skin (ReplaceOnImport): built under a temporary name, swapped in once it loads
+            var replace = TakeReplaceRequest();
+            string finalName = replace != null ? SavingName(stylesRoot, chosenName) : PickUniqueStyleName(stylesRoot, chosenName);
             string destDir = Path.Combine(stylesRoot, finalName);
 
             CopyAllowedTree(normalized, destDir, depth: 0);
+            if (replace != null) CopyManualConfig(replace, destDir);
 
             NoteStyle? loaded = NoteStyle.LoadFromFolder(destDir, gd);
             if (!IsLoadedStyleUsable(loaded))
@@ -458,11 +761,25 @@ public static class NoteStyleImporter
                 return new ImportResult(false, null, kind,
                     kind == NoteSystemKind.Fmm
                         ? "Failed to load FMM skin (note.png could not be decoded)."
-                        : "Failed to load Atlas XML (missing valid PNG+XML arrow frames).");
+                        : "Failed to load skin (missing valid arrow frames).");
             }
 
-            return new ImportResult(true, finalName, loaded!.NoteSystem,
-                $"Added '{finalName}' ({(loaded.NoteSystem == NoteSystemKind.Fmm ? "FMM" : "Atlas XML")})");
+            string typeLabel = loaded!.NoteSystem == NoteSystemKind.Fmm ? "FMM"
+                : loaded.IsNightmareVision ? "Nightmare Vision"
+                : loaded.IsVSlice ? (loaded.IsPixel ? "V-Slice (Pixel)" : "V-Slice")
+                : loaded.IsPsychEngine ? (loaded.IsPixel ? "Psych Engine (Pixel)" : "Psych Engine")
+                : "Atlas XML";
+
+            if (replace != null)
+            {
+                string? saved = SwapReplacedStyle(replace, stylesRoot, destDir, chosenName, out string swapError);
+                return saved == null
+                    ? new ImportResult(false, null, kind, swapError)
+                    : new ImportResult(true, saved, loaded.NoteSystem, $"Saved '{saved}' ({typeLabel})");
+            }
+
+            return new ImportResult(true, finalName, loaded.NoteSystem,
+                $"Added '{finalName}' ({typeLabel})");
         }
         finally
         {
@@ -482,6 +799,9 @@ public static class NoteStyleImporter
 
     private static NoteSystemKind DetectSkinKind(string dir, bool allowSinglePngAsNote)
     {
+        if (NightmareVisionNoteSkin.IsNmvFolder(dir) || VSliceNoteSkin.IsVSliceFolder(dir) || PsychNoteSkin.IsPsychFolder(dir))
+            return NoteSystemKind.Atlas;
+
         if (HasAtlasPair(dir) || HasAtlasPair(Path.Combine(dir, "shared", "images")))
             return NoteSystemKind.Atlas;
 
@@ -615,6 +935,7 @@ public static class NoteStyleImporter
     private static bool IsCandidateSkinDir(string dir)
     {
         if (!Directory.Exists(dir)) return false;
+        if (NightmareVisionNoteSkin.IsNmvFolder(dir) || VSliceNoteSkin.IsVSliceFolder(dir) || PsychNoteSkin.IsPsychFolder(dir)) return true;
         if (HasAnyExtension(dir, ".png") && HasAnyExtension(dir, ".xml")) return true;
         if (HasAtlasPair(Path.Combine(dir, "shared", "images"))) return true;
         if (HasNamedFile(dir, "note.png") || FmmNoteSystem.IsFmmFolder(dir)) return true;
@@ -883,7 +1204,7 @@ public static class NoteStyleImporter
 
     private static void CopyTreeWithExtensions(string srcDir, string dstDir, HashSet<string> allowed, int depth)
     {
-        if (depth > 4) return;
+        if (depth > 6) return;
         Directory.CreateDirectory(dstDir);
         foreach (var file in Directory.GetFiles(srcDir))
         {

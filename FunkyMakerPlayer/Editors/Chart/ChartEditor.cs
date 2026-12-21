@@ -2725,15 +2725,16 @@ namespace FunkyMakerPlayer.Editors.Chart
             float refH = refFrame != null ? Math.Max(1f, refFrame.FrameH > 0 ? refFrame.FrameH : refFrame.Source.Height) : 154f;
             float editorNoteScale = Math.Min(maxW / refW, maxH / refH);
 
-            // 1. Codename Engine atlas holds (HoldPieceFrames + HoldEndFrames) — always top-to-bottom Upscroll in chart grid
-            if (_noteStyle != null && (_noteStyle.IsCodenameEngine || _noteStyle.NoteSystem == NoteSystemKind.Fmm) &&
+            // 1. Codename / Psych / Nightmare Vision / FMM atlas holds (HoldPieceFrames + HoldEndFrames) — always top-to-bottom Upscroll in chart grid
+            if (_noteStyle != null && (_noteStyle.IsCodenameEngine || _noteStyle.IsNightmareVision || _noteStyle.IsPsychEngine || _noteStyle.NoteSystem == NoteSystemKind.Fmm) &&
                 _noteStyle.HoldPieceFrames[lane] is { } pieceFrame &&
                 _noteStyle.HoldEndFrames[lane] is { } endFrame)
             {
-                var pSrc = pieceFrame.Source.Height > 4
+                bool trimEdges = !_noteStyle.IsPixel;
+                var pSrc = trimEdges && pieceFrame.Source.Height > 4
                     ? new Rectangle(pieceFrame.Source.X, pieceFrame.Source.Y + 1, pieceFrame.Source.Width, pieceFrame.Source.Height - 2)
                     : pieceFrame.Source;
-                var eSrc = endFrame.Source.Height > 4
+                var eSrc = trimEdges && endFrame.Source.Height > 4
                     ? new Rectangle(endFrame.Source.X, endFrame.Source.Y + 1, endFrame.Source.Width, endFrame.Source.Height - 1)
                     : endFrame.Source;
 
@@ -2776,12 +2777,13 @@ namespace FunkyMakerPlayer.Editors.Chart
                 int intWidth = Math.Max(4, (int)MathF.Round(colWidth * bodyScale));
                 int intX = (int)MathF.Round(centerX - intWidth * 0.5f);
 
-                const float BOTTOM_CLIP = 0.9f;
-                int capSrcBottom = Math.Max(1, (int)Math.Round(BOTTOM_CLIP * texHeight));
+                bool isHoldPixel = _noteStyle.IsHoldPixel ?? _noteStyle.IsPixel;
+                float bottomClip = isHoldPixel ? 1.0f : 0.9f;
+                int capSrcBottom = Math.Max(1, (int)Math.Round(bottomClip * texHeight));
                 float fullCapH = capSrcBottom * bodyScale;
                 float partH = holdH - fullCapH;
 
-                var bodySrc = texHeight > 4
+                var bodySrc = !isHoldPixel && texHeight > 4
                     ? new Rectangle(bodyCol * colWidth, 1, colWidth, texHeight - 2)
                     : new Rectangle(bodyCol * colWidth, 0, colWidth, texHeight);
 

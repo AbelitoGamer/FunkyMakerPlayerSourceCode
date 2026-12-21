@@ -60,8 +60,10 @@ public static class AudioDecoder
                 $"(est {estFullPcmBytes / (1024f * 1024f):0.#}MB) -> {dstRate}Hz {dstChannels}ch");
         }
 
+        double durationSec = mp3.Duration.TotalSeconds;
         byte[] pcm = OggLoader.DecodeFloatStreamToPcm(
-            (buf, off, cnt) => mp3.ReadSamples(buf, off, cnt),
+            OggLoader.WithDecodeProgress((buf, off, cnt) => mp3.ReadSamples(buf, off, cnt),
+                () => durationSec > 0 ? (float)(mp3.Time.TotalSeconds / durationSec) : 0f),
             srcRate, srcChannels, dstRate, dstChannels);
 
         if (pcm.Length == 0) throw new Exception("no audio frames");

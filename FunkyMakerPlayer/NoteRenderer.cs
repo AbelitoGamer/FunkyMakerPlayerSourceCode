@@ -117,6 +117,8 @@ public class NoteRenderer
     private readonly List<FnmmNote>[] _notesBackup;  // original notes for seek restore
     private readonly float[]          _glowTimer   = new float[LANE_COUNT];
     private readonly float[]          _holdEndTime = new float[LANE_COUNT];
+    /// <summary>Chart start of the hold being held (Codename lays its pieces out from it). -1 = unknown.</summary>
+    private readonly float[]          _holdNoteStart = new float[LANE_COUNT];
     
     // ── FNF-style receptor intro animation (countdown pop-in) ────────────────
     private readonly float[]          _receptorIntroTime = new float[LANE_COUNT];  // Time since receptor appeared
@@ -225,6 +227,7 @@ public class NoteRenderer
     // Strategy Pattern: Delegate rendering to engine-specific implementations
     private INoteStyleRenderer?       _renderer;  // Current active renderer
     private FmmNoteSystemRenderer?    _fmm;       // Same object as _renderer for FMM-system styles
+    private VSliceNoteStyleRenderer?  _vslice;    // Same object as _renderer for V-Slice styles (hold covers)
 
     // ── Hold note completion tracking (player only) ───────────────────────────
     // Stores the initial hit judgement distance for each active hold lane.
@@ -317,8 +320,10 @@ public class NoteRenderer
         for (int i = 0; i < LANE_COUNT; i++)
         {
             _holdEndTime[i] = -1f;
+            _holdNoteStart[i] = -1f;
             _holdReleaseTime[i] = -1f;
         }
+        _vslice?.ResetHoldCovers();
         
         // Reset song start time for safe frames recalculation
         if (!keepStartTime) _songStartTime = targetTime > 0f ? targetTime : -1f;
@@ -635,6 +640,7 @@ public class NoteRenderer
         for (int i = 0; i < LANE_COUNT; i++)
         {
             _holdEndTime[i]     = -1f;
+            _holdNoteStart[i]   = -1f;
             _holdHitDist[i]     = -1f;
             _holdStart[i]       = -1f;
             _holdDuration[i]    = -1f;
@@ -686,6 +692,7 @@ public class NoteRenderer
         Console.WriteLine($"[NoteRenderer] SetStyle called");
         
         _fmm = null;
+        _vslice = null;
         if (style == null)
         {
             _renderer = null;
@@ -703,6 +710,22 @@ public class NoteRenderer
             _fmm = new FmmNoteSystemRenderer(style);
             _renderer = _fmm;
             Console.WriteLine($"[NoteRenderer] Using FMM-faithful note system");
+        }
+        else if (style.IsNightmareVision)
+        {
+            _renderer = new NightmareVisionNoteStyleRenderer(style, Downscroll);
+            Console.WriteLine($"[NoteRenderer] Using Nightmare Vision renderer");
+        }
+        else if (style.IsVSlice)
+        {
+            _vslice = new VSliceNoteStyleRenderer(style, Downscroll);
+            _renderer = _vslice;
+            Console.WriteLine($"[NoteRenderer] Using {_renderer.GetEngineName()} renderer");
+        }
+        else if (style.IsPsychEngine)
+        {
+            _renderer = new PsychNoteStyleRenderer(style, Downscroll);
+            Console.WriteLine($"[NoteRenderer] Using {_renderer.GetEngineName()} renderer");
         }
         else if (style.IsCodenameEngine)
         {
@@ -832,6 +855,8 @@ public class NoteRenderer
             _fmm.Update(dt);
         }
 
+        _vslice?.UpdateHoldCovers(dt);
+
         _lastUpdateSongTime = songTime;
     }
 
@@ -953,7 +978,11 @@ public class NoteRenderer
                 if (note.Props.OnPressEvent >= 0)
                     OnNotePressEvent?.Invoke((int)note.Props.OnPressEvent);
                 if (note.Duration > 0)
+                {
+                    if (note.Start + note.Duration >= _holdEndTime[lane]) _holdNoteStart[lane] = note.Start;
                     _holdEndTime[lane] = Math.Max(_holdEndTime[lane], note.Start + note.Duration);
+                    _vslice?.OnHoldStart(lane);
+                }
                 else
                     _glowTimer[lane] = 0.12f;
                 SetRecState(lane, 2);
@@ -966,7 +995,7 @@ public class NoteRenderer
                 if (songTime < _holdEndTime[lane])
                 { _glowTimer[lane] = 0.12f; SetRecState(lane, 2); _anyLaneActive = true; }
                 else
-                { _holdEndTime[lane] = -1f; SetRecState(lane, 0); }
+                { _holdEndTime[lane] = -1f; SetRecState(lane, 0); _vslice?.OnHoldComplete(lane, _isPlayer); }
             }
             else if (_glowTimer[lane] > 0f)
                 _anyLaneActive = true;
@@ -1052,6 +1081,7 @@ public class NoteRenderer
                         _holdReleaseTime[lane] = -1f;
                         _glowTimer[lane]       = 0.20f;
                         SetRecState(lane, 2);
+                        _vslice?.OnHoldComplete(lane, _isPlayer);
                     }
                 }
                 else if (releasedEarly)
@@ -1090,6 +1120,7 @@ public class NoteRenderer
                     _holdDuration[lane]    = -1f;
                     _holdReleaseTime[lane] = -1f;
                     SetRecState(lane, 0);
+                    _vslice?.OnHoldDrop(lane);
                 }
                 // Don't process justPressed while a hold is active on this lane
                 continue;
@@ -1166,10 +1197,12 @@ public class NoteRenderer
                 if (best.Duration > 0)
                 {
                     _holdEndTime[lane]     = holdEnd;
+                    _holdNoteStart[lane]   = best.Start;
                     _holdHitDist[lane]     = bestDist;
                     _holdStart[lane]       = songTime;
                     _holdDuration[lane]    = best.Duration;
                     _holdReleaseTime[lane] = -1f;
+                    _vslice?.OnHoldStart(lane);
                 }
                 else
                     _glowTimer[lane] = RecAnimDuration(lane, 2, 0.15f);
@@ -1320,6 +1353,11 @@ public class NoteRenderer
             {
                 float remainingTime = ScrollDistance(songTime, _holdEndTime[lane]);
                 float holdPx = remainingTime * spd;
+                // Codename lays the hold out in steps from the note's start (CodenameNoteStyleRenderer)
+                if (_renderer is CodenameNoteStyleRenderer cnActive && _holdNoteStart[lane] >= 0f)
+                    cnActive.SetHoldTiming(_holdNoteStart[lane], _holdEndTime[lane] - _holdNoteStart[lane], songTime,
+                        holdPx / Math.Max(1e-4f, _holdEndTime[lane] - songTime), _level.Data.EffectiveBpm,
+                        NoteFadeDistance > 0f ? NoteFadeDistance : float.MaxValue);
                 if (NoteFadeDistance > 0f) holdPx = Math.Min(holdPx, NoteFadeDistance);
                 DrawActiveHold(sb, lane, baseX, cx, strumY, holdPx, laneW);
             }
@@ -1368,12 +1406,19 @@ public class NoteRenderer
 
                 if (note.Duration > 0)
                 {
-                    float holdPx = Math.Min(ScrollDistance(note.Start, note.Start + note.Duration) * spd, holdPxMax);
+                    float fullHoldPx = ScrollDistance(note.Start, note.Start + note.Duration) * spd;
+                    if (_renderer is CodenameNoteStyleRenderer cnUpcoming)
+                        cnUpcoming.SetHoldTiming(note.Start, note.Duration, note.Start,
+                            fullHoldPx / note.Duration, _level.Data.EffectiveBpm, holdPxMax);
+                    float holdPx = Math.Min(fullHoldPx, holdPxMax);
                     DrawHold(sb, lane, baseX, cx, noteY, holdPx, strumY, laneW, noteAlpha, sx);
                 }
 
                 DrawNoteHead(sb, lane, cx, noteY, note, sx, noteAlpha, strumY);
             }
+
+            // V-Slice animated hold note cover (Strumline z=40: above receptors, holds, and notes)
+            _vslice?.DrawHoldCover(sb, lane, cx, strumY, sx, alpha);
         }
 
         // ── Trigger particle splash if pending (after we have strumY position) ──

@@ -1572,10 +1572,12 @@ public partial class Game1 : Game
             // If menu was closed and we selected a style, apply it
             if (!_arrowsMenu.IsActive)
             {
-                if (_arrowsMenu.SelectionConfirmed)
+                // ActiveStyleChanged: the skin in use was deleted (back to the default) or edited, even without APPLY
+                if (_arrowsMenu.SelectionConfirmed || _arrowsMenu.ActiveStyleChanged)
                 {
                     // Apply to all note renderers
                     _noteStyle = NoteStyle.LoadByName(NoteStyleName, GraphicsDevice);
+                    _loadedNoteStyleName = NoteStyleName; // SyncChosenStyles: already loaded
                     foreach (var r in _noteRenderers)
                         r.SetStyle(_noteStyle);
                     Settings.Save(_graphics.SynchronizeWithVerticalRetrace);
@@ -2247,7 +2249,7 @@ public partial class Game1 : Game
             bool enterPressed = (kb.IsKeyDown(Keys.Enter) && !_prevKb.IsKeyDown(Keys.Enter)) ||
                                 (!suppressUserInput && ms.LeftButton == ButtonState.Pressed && prevMs.LeftButton == ButtonState.Released);
 #if !ANDROID
-            enterPressed |= _devPauseAt > 0f; // FMP_OPEN=pause / exit: start the song by itself (dev harness)
+            enterPressed |= _devPauseAt > 0f || _devAutoPlay; // FMP_OPEN=play / pause / exit: start the song by itself (dev harness)
 #endif
             bool cancelLoadingPressed = _isMultiplayerMatch && _loadState == LoadState.Done &&
                 (kb.IsKeyDown(Keys.Escape) && !_prevKb.IsKeyDown(Keys.Escape));
@@ -3098,7 +3100,8 @@ public partial class Game1 : Game
                 var hudCamMatrix = BuildCameraMatrix(sw, sh);
                 _lastCamMatrix = hudCamMatrix;
                 DrawSceneOrdered(sw, sh, hudCamMatrix, stageStrumlines: true);
-                _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied, SamplerState.LinearClamp,
+                var noteSampler = _noteStyle?.UsePointSampling == true ? SamplerState.PointClamp : SamplerState.LinearClamp;
+                _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied, noteSampler,
                     null, null, null, RtScaleMatrix);
                 DrawLaneUnderlay();
                 DrawNotes();
@@ -3236,7 +3239,8 @@ public partial class Game1 : Game
         _spriteBatch.End();
 
         // ── Notes: arrows and receptors (drawn on top of everything) ─────────
-        _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied, SamplerState.LinearClamp,
+        var notesSampler = _noteStyle?.UsePointSampling == true ? SamplerState.PointClamp : SamplerState.LinearClamp;
+        _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied, notesSampler,
             null, null, null, RtScaleMatrix);
         DrawNotes();
         

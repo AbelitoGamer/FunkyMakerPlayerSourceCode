@@ -191,6 +191,7 @@ Notes:
 │   ├── Program.cs               entry point + crash handling (updater is NOT
 │   │                            run here any more; see §16)
 │   ├── DefaultMods.cs           ships/installs the default mods (§14.1)
+│   ├── NoteStyleImporter.Edit.cs  EDIT / DELETE of installed arrow skins
 │   ├── ModsStorage.cs           desktop mods folder location + move (fork, §13)
 │   ├── LevelFiles.cs            shared level import / delete (fork, §10.1, §12.2)
 │   ├── Game1.Replay.cs          partial: replay recording / playback / online exchange (§12.4)
@@ -210,11 +211,19 @@ Notes:
 │   │                            character animation hooks, multiplayer visuals
 │   ├── EventProcessor.cs        scene events / action packs / camera / HUD
 │   ├── NoteStyle.cs             note style loading (PNG + XML atlas)
+│   ├── CodenameNoteStyleRenderer.cs  Codename hold layout (§7.4)
+│   ├── NightmareVisionNoteSkin.cs    Nightmare Vision skin JSON → NoteStyle (§7.4)
+│   ├── NightmareVisionNoteStyleRenderer.cs  NMV hold layout (subclass of the Codename one)
+│   ├── PsychNoteSkin.cs              Psych Engine (0.7 / 1.0) Sparrow + Pixel note skin loader & RGB shader baker (§7.4)
+│   ├── PsychNoteStyleRenderer.cs     Psych Engine hold layout (subclass of CodenameNoteStyleRenderer, §7.4)
+│   ├── VSliceNoteSkin.cs             V-Slice (FunkinCrew/Funkin) NoteStyle JSON + bare multi-atlas loader & hold covers (§7.4)
+│   ├── VSliceNoteStyleRenderer.cs    V-Slice tiled SustainTrail & animated NoteHoldCover renderer (§7.4)
 │   ├── NoteSkins.cs             skin constants (visual only) + action-pack
 │   │                            health analysis / ShouldAvoid (fork)
 │   ├── NoteSplashStyle.cs       splash effect loading (PNG + XML atlas)
 │   ├── ParticleNoteSplash.cs    MonoGame.Extended particle splash
 │   ├── AtlasPacker.cs           packs wide strips into GPU-safe atlases
+│   ├── AtlasPageDecoder.cs      (fork) .FML atlas page PNG → premultiplied pixels, fast area-average downscale
 │   ├── SpriteAnimator.cs        per-object animation state machine
 │   ├── BgSpriteAnimator.cs      type-2 background tiling animation
 │   ├── ArrowEffectManager.cs    receptor visual effects
@@ -775,6 +784,15 @@ Menus/overlays drawn directly to the window are unaffected.
    `ErrorOverlay.DrawError`).
 5. Main thread: `LoadState.Finalizing` calls `SetupLevel()`, then
    `LoadState.Done`; the loading screen plays Ready → Clearing → Done.
+   `SetupLevel` blocks the game loop (GPU uploads must be on the main thread), so it shows progress by
+   calling `RenderLoadingScreen()` itself: from the texture loader's `onProgress` / `onRenderTick`
+   (per `.FML` atlas page about every 100 ms), at each step, and while the song decodes
+   (`OggLoader.DecodeProgress`, thread-static, also used by the MP3 path). `RenderLoadingScreen` draws
+   at most ~30 times a second, and on **Android** it must call `SwapAndroidSurfaceNow()`
+   (`Game1.Android.cs`, EGL `eglSwapBuffers`; `EGLContext.EGL` needs `JavaCast<IEGL10>()`): there
+   `GraphicsDevice.Present()` does nothing (MonoGame swaps the surface itself after `Draw`), so until
+   2026-12-21 the phone kept showing the loader's last frame, "Complete! (100%)", for the whole of
+   `SetupLevel`.
 6. For a directory, `FnmmLoader.Load` first looks for a `data.json` anywhere
    inside it (`FindLevelDir`, recursive) and loads that folder. Only if none is
    found and the folder has `data/` does it throw `PSYCH_ENGINE_MOD`, which the
@@ -1009,7 +1027,17 @@ atlas sprite shares the same texture list, so `SpriteAnimator.DrawAtlasFrame` dr
 code. A sprite counts as "from the atlas" while its frame list is the same object the atlas created
 (`FmlSprites.Owns`), so a custom character added to an `.FML` level (multiplayer) loads the old way.
 Pages over the GPU limit or over the VRAM budget (phones) are scaled by one global factor, drawn back at
-size through `DownscaleCompensation`. The pages are cached under `FnmmSceneRenderer.FmlPagesCacheKey`
+size through `DownscaleCompensation`. Pages are decoded by `AtlasPageDecoder` (fix 2026-12-21): the
+scaling is an integer area average (box filter, premultiplied alpha) done row by row as the PNG is
+read, never ImageSharp's `Resize`; on 32-bit processes the PNG is streamed row by row too
+(`AtlasPacker.StreamPngRows`, ImageSharp only as a fallback), so a page never exists decoded at full
+size. 64-bit processes (desktop, Android CoreCLR) decode with ImageSharp (fast there) and then scale
+with the same area average. When a single page is decoded on the main thread, the loading screen is
+redrawn with progress about every 100 ms; when two decode in parallel (64-bit Android with a budget
+≥ 512 MB, desktop), only after each batch. Liice.fml (3 pages ≈ 4096², 177 MB raw)
+measured 2026-12-21: x86 32-bit emulator 52 s → 3 s (scale 0.796); x86_64 emulator (Debug build)
+≈ 5 s (scale 0.902, per page 0.1–0.7 s ImageSharp decode + 1–1.4 s scaling and loading-screen
+redraws; 8–12 s right after the emulator booted); desktop 0.5 s (no scaling). The pages are cached under `FnmmSceneRenderer.FmlPagesCacheKey`
 in the persistent sprite cache (restart = no re-upload; freed with the rest of the cache), and on
 Android the page bytes are dropped after upload (`ReleasePageBytes`). Health-bar icons use
 `SpriteAnimator.GetCurrentFrameLayout` (full frame size + trim) so trimmed frames keep their size, and
@@ -1260,10 +1288,136 @@ Editor stage preview); `Game1` delegates to it.
   `[JsonIgnore]` proxies to `Game1.ShowTimer`, `NoteRenderer.ShowStrumlines`,
   `NoteRenderer.HidePlayerStrumline`, `Game1.HideOpponentStrumline`,
   `Game1.HideExtraStrumlines` (persisted by `Settings` instead).
-- Hold rendering (`FMMNoteStyleRenderer`, `CodenameNoteStyleRenderer`) ports
-  FNF `SustainTrail`: end caps keep a 1:1 aspect ratio, `bottomClip = 0.9`,
-  body and cap join with no gap/overlap, and 1 px edge rows are trimmed to
-  avoid seams.
+- Hold rendering: `FMMNoteStyleRenderer` ports FNF `SustainTrail`: end caps keep a 1:1
+  aspect ratio, `bottomClip = 0.9`, body and cap join with no gap/overlap, and 1 px edge rows
+  are trimmed to avoid seams.
+- **Codename holds (`CodenameNoteStyleRenderer`, 2026-12-21)** follow CodenameCrew/CodenameEngine
+  `main` from GitHub (Note.hx at a841c8c3; the local copies under `no sirve/` and `BOTSTUFF/` are
+  older, use GitHub). `StrumLine.generate` cuts a sustain longer than 0.75 step into pieces of one
+  step (15000 / BPM ms) while more than 10 ms is left. Every piece but the last is the stretched
+  `hold piece`; the last is the `hold end` at its natural size, starting at the last step, so the cap
+  can end a little before or after the hold's real end (that is how Codename looks). The body starts
+  at the note centre; pieces are centred with the XML frame size and `frameX`/`frameY`; held
+  sustains are clipped at the strum (`updateSustainClip`); downscroll mirrors and flips; alpha 0.6.
+  NoteRenderer only passes the timing (`SetHoldTiming`: note start, duration, anchor time, px/s,
+  `EffectiveBpm`, fade limit) and tracks `_holdNoteStart` for held notes; all layout code lives in
+  the Codename renderer. Without timing, and for sustains of 0.75 step or less (Codename draws none;
+  here they stay visible because the player must hold them), the old layout is used (one stretched
+  body, cap ending exactly at the end). Codename's newer per-piece BPM (`LEGACY_SUSTAIN_LENGTH`
+  off) is not ported: levels here have one BPM. Lane 0's end cap is looked up as `pruple end hold`
+  first, then `purple hold end`, as Note.hx does; the loose `<color> hold` piece fallback no longer
+  picks the end cap. Checked on desktop (Liice, NOTE_assets skin, upscroll, botplay): body and cap
+  join cleanly and are centred. Held (clipped) holds and downscroll not yet checked on screen.
+  The Arrows menu creator's LIVE PREVIEW looks up the same names (lane 0 had no cap there before,
+  e.g. the `sixbones` skin, whose XML only has `pruple end hold`) and draws piece and cap at the
+  note's scale with the cap's own size (it used a fixed width and a squashed cap). Outlined skins
+  like `sixbones` show the hold body through the hollow note: Codename starts the body at the note
+  centre too, so that is expected.
+- **Nightmare Vision skins (2026-12-21, `NightmareVisionNoteSkin.cs` +
+  `NightmareVisionNoteStyleRenderer.cs`)**, from NMVTeam/NightmareVision branch `dev` (NoteSkin.hx,
+  NoteUtil.hx, Note.hx, StrumNote.hx, PlayState.generateSong, ModManager.updateObject, RGBShader.hx).
+  A style folder is NMV when a `.json` (top level or `data/noteskins/`, not skin/config/funkin.json)
+  has `noteAnimations`, `receptorAnimations`, `noteTexture`, `arrowRGB`, `inGameColoring` or
+  `noteSplashAnimations`; `NoteStyle.LoadFromFolder` and `GetAvailableStyles` check it after osu!.
+  The atlas is `noteTexture` (default `UI/notes/NOTE_assets`) as `<tex>.png`, `images/<tex>.png` or
+  its file name at the top / in `images/`. Frames are `xmlName + "0"` (Flixel addAnimByPrefix):
+  notes `scroll` / `hold` / `holdend`, strums `static` / `pressed` / `confirm` (confirmHold = confirm),
+  missing ones take NMV's defaults; `noteScale` / `receptorScale` default 0.7; strum fps from the
+  JSON. `inGameColoring` (default true) bakes the RGB shader (out = min(r·R + g·G + b·B, 1), alpha kept)
+  into per-lane copies with `arrowRGB` (FlxColor as number or string; NoteUtil.defaultColors when
+  absent): notes and holds always, strums except `static`. Holds: n = round(sLen / step) (15000 / BPM,
+  min 10 ms; 0 = none), pieces k = 0..n, piece n is the end cap, so it starts at the (rounded) end
+  and hangs past it; alpha 1 (`sustainAlpha` is unused upstream); downscroll turns pieces 180°
+  (flip both ways). skin.json next to it can still set opacity, scales, X/O tints; negative / positive
+  atlases and miss sounds load as for other styles. Not ported: splashes, sustain splashes, quants,
+  per-animation offsets, NMV keeping the cap one step past the end while it is eaten by the strum.
+  Baked copies keep `AtlasFrame.Rotated` (fixed 2026-12-21: `rotated="true"` frames lost it). skin.json
+  `strumColor` sets `CustomStrumColor`. `BuildPreview` / `ReadArrowRgb` serve the ADD ARROWS creator.
+  Checked on desktop with NMV's own `default.json` + `NOTE_assets` (Liice, botplay): colours, grey
+  static strums, coloured confirm, holds with caps and clipping at the strum.
+- **Psych Engine skins (2026-12-21, `PsychNoteSkin.cs` + `PsychNoteStyleRenderer.cs`)**, from
+  ShadowMario/FNF-PsychEngine branch `main` (`objects/Note.hx`, `objects/StrumNote.hx`,
+  `shaders/RGBPalette.hx`, `states/PlayState.hx`, `backend/ClientPrefs.hx`, `objects/NoteSplash.hx`).
+  `NoteStyle.LoadFromFolder` tries `PsychNoteSkin.TryLoad` right after Nightmare Vision, and
+  `NoteStyle.GetAvailableStyles` / `NoteStyleImporter` recognize Psych folders via
+  `PsychNoteSkin.IsPsychFolder`. Supports both Psych skin layouts:
+  1. **Sparrow atlas** (`NOTE_assets*.png` + `.xml`, including variants like `NOTE_assets-chip` /
+     `NOTE_assets-future`, in root, `noteSkins/`, `images/`, `images/noteSkins/`, or
+     `shared/images/noteSkins/`): default scale 0.7; auto-detects Psych 0.7 / 1.0 RGB-masked sheets
+     from pixel channels on non-red lanes (`IsRgbMaskNotes`) so pre-colored Codename skins keep
+     using `CodenameNoteStyleRenderer` with zero false positives. When RGB shading is active, bakes
+     `RGBPaletteShader` (`min(c.r*R + c.g*G + c.b*B, 1.0)`, mixed by `rgbMult`) into cached
+     per-lane textures (default `ClientPrefs.data.arrowRGB`) for notes, holds, pressed and confirm
+     strums while keeping `static` strums unshaded (`StrumNote.playAnim`). Also loads `HURTNOTE_assets`
+     (0.6.x) or bakes Psych's Hurt Note RGB (`0x101010 / 0xFF0000 / 0x990022`) for negative notes
+     when no explicit negative atlas or `tintNegative` override is present.
+  2. **Pixel grid** (no XML: 4×5 main sheet `NOTE_assets*.png` or `arrows-pixels.png` + 4×2 ends
+     sheet `NOTE_assets*ENDS*.png` or `arrowEnds.png`, in root or `pixelUI/` / `pixelUI/noteSkins/`
+     / `images/pixelUI/` / `shared/images/pixelUI/`): `daPixelZoom = 6` normalized for 17 px tiles,
+     `IsPixel = true` → `SamplerState.PointClamp` in gameplay notes (`Game1.cs`), HUD editor live
+     preview, stage strumlines (`Game1.StageStrumlines.cs`), and `ArrowsMenu` preview; pressed 12 fps /
+     confirm 24 fps; `arrowRGBPixel` palette when RGB-masked.
+  Holds (`PsychNoteStyleRenderer : CodenameNoteStyleRenderer`): `roundSus = Math.round(sustainLength / stepCrochet)`
+  (`stepCrochet = 15000 / BPM`), pieces `k = 0..roundSus-1` (`0..roundSus-2` stretched 1-step `'hold'`,
+  `roundSus-1` `'holdend'`; falls back to single-span when `roundSus == 0`), `alpha = 0.6`, downscroll
+  sets `flipY` only (`RotateOnDownscroll = false`), non-pixel `'holdend'` keeps `scale.x = 0.7, scale.y = 1.0`
+  (`EndCapScaleYRatio = 1 / 0.7`) while pixel holds use `EndCapScaleYRatio = 1` and disable 1 px edge-row
+  trimming (`TrimHoldEdges = false`) so 7×6 tiles stay intact. Optional `skin.json` / `psych.json`
+  overrides: `noteSystem`/`engine` = `"psych"`, `useRGBShader`, `disableNoteRGB`, `isPixel`, `rgbMult`,
+  `arrowRGB`, `arrowRGBPixel`, `noteScale`, `receptorScale`, `fps`, opacity, and X/O tints. Chart Editor
+  (`ChartEditor.cs`) also uses the atlas hold path for `IsPsychEngine` and `IsNightmareVision` skins
+  (skipping 1 px trim for pixel skins).
+  **Checked against Psych `main` (2026-12-21):** matches `roundSus` / pieces `0..roundSus-1` with the
+  last one `holdend` (`PlayState.generateSong`), sustain alpha 0.6 and `flipY` only on downscroll, the
+  `holdend` scale (in `reloadNote` sustains keep `scale.y = lastScaleY = 1`, so the cap is
+  `0.7 × 1.0`), `pruple end hold` then `<color> hold end` (the second overwrites), strum prefixes and
+  the shader being off only on `static`, `RGBPaletteShader` + `mult`, `arrowRGB` / `arrowRGBPixel` /
+  Hurt Note colours, and the pixel grid indices (note `[lane+4]`, static `[lane]`, pressed
+  `[lane+4, lane+8]` 12 fps, confirm `[lane+12, lane+16]`, ENDS `[lane]` / `[lane+4]`). Fixed then:
+  non-pixel skins used `arrowRGBPixel` when only that was given (Psych reads `arrowRGB` only off pixel
+  stages), and lanes missing from a JSON `arrowRGBPixel` fell back to the non-pixel defaults.
+  `skin.json` `strumColor` (FMP key, written by the creator) is read into `PsychConfig.StrumColor` →
+  `CustomStrumColor`, like the other atlas systems.
+  Known differences, kept on purpose: body pieces are stretched to exactly one step (Psych's
+  `44 × 1.05 / 100 × stepCrochet × speed` is ~2.7 % longer than the 0.45 px/ms spacing, an overlap);
+  the pixel zoom is normalised to 17 px tiles (Psych always uses 6); pixel confirm is 24 fps on every
+  lane (Psych has 12 fps on Up, `StateFps` is per state, not per lane); the pixel sustain x nudges
+  (`offsetX += 30`, `_lastNoteOffX`) and downscroll `daPixelZoom * 9.5` are not ported.
+- **V-Slice skins (2026-12-21, `VSliceNoteSkin.cs` + `VSliceNoteStyleRenderer.cs`)**, from
+  FunkinCrew/Funkin branch `main` (`play/notes/notestyle/NoteStyle.hx`,
+  `data/notestyle/NoteStyleData.hx`, `play/notes/SustainTrail.hx`, `play/notes/NoteHoldCover.hx`,
+  `play/notes/StrumlineNote.hx`, `play/notes/Strumline.hx`). `NoteStyle.LoadFromFolder` tries
+  `VSliceNoteSkin.TryLoad` right after Nightmare Vision (and before Psych so V-Slice Pixel JSONs
+  always take V-Slice). Supports both V-Slice NoteStyle JSONs (`funkin.json`, `pixel.json`, or any
+  `*.json` in root / `data/notestyles/` / `preload/data/notestyles/` with `assets.note`,
+  `assets.noteStrumline`, or `assets.holdNote`) and bare multi-atlas folders (`notes.png/.xml` +
+  `noteStrumline.png/.xml`, or `arrows-pixels.png/.xml` + `arrowEndsNew.png`). Resolves
+  library-prefixed `assetPath` values (e.g. `shared:notes`, `week6:weeb/pixelUI/arrows-pixels`)
+  across both full V-Slice mod trees and flat skin folders, caching each decoded PNG+XML atlas once.
+  Reads separate `note.scale`, `noteStrumline.scale`, `holdNote.scale`, `holdNote.offsets`, `isPixel`
+  (`SamplerState.PointClamp`), animation `prefix` / `frameRate` / `frameIndices`, and full animated
+  **Hold Note Covers** (`assets.holdNoteCover`: root or per-direction `assetPath`, `start` → looping
+  `hold` → player completion `end` spark burst; opponent / early release cancels immediately; drawn
+  at Strumline z=40 above notes). Holds (`VSliceNoteStyleRenderer`): exact `SustainTrail.hx` rules
+  with default `alpha = 1.0`, vertically **tiled** body segments (no stretching of patterned holds),
+  non-pixel `endOffset = 0.5` / `bottomClip = 0.9` (cap extends `0.4 * texH * scale` past the end),
+  and pixel `endOffset = 1.0` / `bottomClip = 1.0` (no bottom clip, no 1 px edge trim). Optional
+  `skin.json` overrides, X/O variant atlases, and miss sounds still apply.
+  **Checked against FunkinCrew/Funkin `main` + funkin.assets `funkin.json` / `pixel.json` (2026-12-21):**
+  `SustainTrail.updateClipping` geometry matches (body UV `v` from `-partHeight/texH/zoom` to 0 with
+  repeat, so tiles are anchored at the cap join and show the texture upright; cap `bottomClip` rows,
+  `0.4·texH·zoom` past the end; downscroll mirrors both), as do `holdNote.offsets` (subtracted),
+  default alpha 1, frame prefixes (`noteLeft`, `staticLeft0` / `pressLeft0` or pixel `pressedLeft0` /
+  `confirmLeft0`, `confirmHold` = confirm in both JSONs), hold-cover prefixes, z-order (covers at 40)
+  and player-only `holdCoverEnd` (opponent covers are killed). Known differences: the JSON `fallback`
+  chain is not followed (file-name fallbacks instead; missing `scale` → the note scale, V-Slice → the
+  fallback style or 1.0); `noteStrumline.offsets` (pixel `[28, 32]`), `note.offsets` and
+  `holdNoteCover.offsets` plus Strumline's hard-coded `-12` / `-96` are replaced by centring on the
+  receptor (cover pivot = average centre of the hold frames); one cover FPS for all lanes / animations
+  (V-Slice: per-animation `frameRate`, default 24); non-pixel body tiles use `texH - 2` rows (1 px
+  anti-bleed trim), so the pattern period is 2 rows shorter; dropped holds in V-Slice get alpha 0
+  (`Strumline` "Completely hide the dropped hold note"), here they follow the shared `NoteRenderer` drop
+  logic.
 - `UI/TimerBar`: presets `Legacy`, `HUD Editor` (was `Custom HUD`; old saves are
   converted on load), `Top`, `Left`, `Middle`, `Right`, `Strumline`; text modes
   `Time Left`, `Time Elapsed`, `Song Name`, `Song Name + Difficulty`, `None`, used by
@@ -3108,6 +3262,33 @@ sections linked):
   8–12 MB per strip, strips over `AtlasPacker.GetDefaultStripVramBudgetBytes()` (20 MB) go through
   `TryPackAtlas` (streams and downscales); the gameplay render target stays at logical 720p (§7).
   Character Editor strips: 24 M px cap (§11).
+- **Never use ImageSharp `Resize` (`Mutate(ctx => ctx.Resize(...))`) on a loading path that runs on 32-bit**:
+  on Mono (no SIMD, no AOT) it took ~18 s per 4096² page on the x86 emulator and minutes on a real ARM
+  phone. That is why every `.FML` level, even a light one, sat frozen on the loading screen at 100 %
+  on 32-bit phones (they always have to scale the atlas pages down: VRAM budget / texture limit) until
+  2026-12-21. Scale while decoding instead, with plain integer loops (`AtlasPageDecoder`'s area
+  average, `AtlasPacker`'s bilinear streaming decode). ImageSharp's PNG *decode* is fine (~0.5 s per
+  page there). Long work on the main thread must also redraw the loading screen (`onRenderTick` /
+  `onProgress` → `RenderLoadingScreen`, which on Android swaps through EGL, §5.5) at least every
+  ~100 ms, or the screen looks frozen and Android may raise an ANR.
+- **`Interlocked.Exchange` / `CompareExchange<T>` only with a class, a primitive or an enum**: with a
+  struct (a tuple, `(A, B)?`, any nullable struct) it throws `NotSupportedException` "The specified type
+  must be a reference type, a primitive type, or an enum type" at run time (seen on Mono 32-bit;
+  .NET's generic `Interlocked` has the same rule on CoreCLR 64-bit). `FontMenu`'s
+  `_pendingAndroidText` was a `(EditField, string)?` and crashed every time the Fonts menu opened on
+  32-bit (fixed 2026-12-21, now a small class). Wrap such values in a class.
+- **Test 32-bit on the emulator**: AVD `pixel_32bit_-_api_29` (x86, Mono, see `ANDROID_EMULATOR_ADB.md`);
+  build with `-p:RuntimeIdentifier=android-x86 -p:UseMonoRuntime=true`. It reproduces Mono-only slowness
+  (much faster than a real ARM phone, so anything over a few seconds there is a real problem). Put levels in
+  `/sdcard/Android/data/com.funkymakergame.player/files/mods/levels/` with `adb push`.
+  64-bit counterpart: AVD `pixel_7_-_api_36_0` (x86_64, CoreCLR, build `-p:RuntimeIdentifier=android-x64`).
+  Its `config.ini` points at `system-images\android-36\...` but the installed image is `android-36.1`, so it
+  only starts with `emulator -avd pixel_7_-_api_36_0 -sysdir <Sdk>\system-images\android-36.1\google_apis_playstore\x86_64`
+  (or fix `image.sysdir.1`). Run one emulator at a time (2026-12-21 the 32-bit one was gone after
+  launching the 64-bit one; cause not confirmed). From Git Bash set `MSYS_NO_PATHCONV=1` before `adb push` / `adb shell ls`, or
+  `/sdcard/...` is rewritten to `C:/Program Files/Git/sdcard/...`; on Android 16 a pushed level shows
+  up after Freeplay's REFRESH. Burst `adb exec-out screencap -p` captures (and comparing their hashes)
+  show whether the loading screen really moves during `SetupLevel`.
 - **Threads**: fewer workers (one giant strip decode at a time, Spritemap rasterizing on 1 thread);
   worker threads must not allocate big buffers in parallel. For `.FML` atlas pages
   (`FnmmSceneRenderer.LoadFmlAtlasTextures`), cap parallel page decode to `1` on 32-bit Android (and
@@ -3168,7 +3349,25 @@ Supported layouts (both PNG + XML atlas):
   `config.json` value (it used to be silently overridden).
 - `GetAvailableStyles()` lists the default first and skips folders named like it
   (`FMM (Default)` or a stale `Default/` from older builds).
-  It also lists FMM-system folders (no XML needed).
+  It also lists FMM-system folders (no XML needed), osu!mania skins, Nightmare Vision JSON skins,
+  V-Slice note styles (`data/notestyles/*.json`, `funkin.json`/`pixel.json`, or bare `notes` +
+  `noteStrumline`), and Psych Engine folders (including `noteSkins/` and XML-less `pixelUI/` pixel sheets).
+- **V-Slice note skins, hold covers & importer (`VSliceNoteSkin.cs`, `VSliceNoteStyleRenderer.cs`,
+  `NoteStyleImporter.cs`, `ArrowsMenu.cs`):** supports official Funkin' V-Slice 1.1.0 note style JSONs
+  (both normal `funkin.json` and `pixel.json` / `week6` library paths) as well as bare V-Slice folders
+  (`notes.png/.xml` + `noteStrumline.png/.xml` + `NOTE_hold_assets.png` + optional `holdCover*.png/.xml`),
+  with tiled `SustainTrail` rendering and live animated `NoteHoldCover` playback (see §7.4).
+  `NoteStyleImporter` recognizes V-Slice folders/archives without flattening subfolders (up to depth 6)
+  and reports `"V-Slice"` / `"V-Slice (Pixel)"`; `ArrowsMenu` shows `"Type: V-Slice"` /
+  `"Type: V-Slice (Pixel)"` and `"Holds: included (+ hold covers)"` when hold covers are present.
+- **Psych Engine note skins & importer (`PsychNoteSkin.cs`, `PsychNoteStyleRenderer.cs`,
+  `NoteStyleImporter.cs`, `ArrowsMenu.cs`):** supports Psych 0.7 / 1.0 Sparrow RGB-masked atlases
+  (including `NOTE_assets-chip` / `NOTE_assets-future` and `images/noteSkins/`), 0.6.x pre-colored
+  sheets / `HURTNOTE_assets`, and XML-less `pixelUI/` 4×5 + 4×2 pixel grids (see §7.4 for exact
+  rules). `NoteStyleImporter` recognizes Psych and Nightmare Vision folders/archives without
+  misclassifying XML-less pixel sheets as FMM, preserves subfolder layouts (up to depth 5), allows
+  `.txt`, and reports `"Psych Engine"` / `"Psych Engine (Pixel)"` / `"Nightmare Vision"` in both
+  import results and `ArrowsMenu` (`DescribeStyle`).
 - **FMM note system (fork, `FmmNoteSystem.cs`).** `skin.json` `"noteSystem": "fmm"`
   switches a style from atlases to the original FunkyMaker Mobile format, recreated
   from `References/hud.hx` (a Codename Engine HUD script):
@@ -3198,16 +3397,36 @@ Supported layouts (both PNG + XML atlas):
     holds with caps. Chart-editor preview not visually checked.
 - **Opacity / miss sounds (any skin):** skin.json `noteAlpha`, `strumAlpha`,
   `holdAlpha` (NoteStyle; holdAlpha null = renderer default: atlas 0.85/0.75,
-  Codename 0.7, FMM 0.84; FMM strum default 0.85). Miss sounds: `miss`,
+  Codename 0.6 as in Note.hx, FMM 0.84; FMM strum default 0.85). Miss sounds: `miss`,
   `miss1..9`, `missnote1..9` (.ogg/.wav/.mp3) in the skin folder, one at random
   per player miss (`NoteStyle.PlayMissSound`). None are bundled yet.
 - **Arrows menu (`UI/ArrowsMenu.cs`)** uses the Note Splash menu's layout: an
-  info block (type: "Funky Maker" / "Codename", no description, scales, whether negative/
-  positive notes have their own images, holds) and a preview with labelled rows
-  STRUMS / NORMAL / NEGATIVE (X) / POSITIVE (O). Notes without their own X/O
+  info block (type: "Funky Maker" / "Nightmare Vision" / "V-Slice" / "V-Slice (Pixel)" /
+  "Psych Engine" / "Psych Engine (Pixel)" / "Codename", no description, scales, whether negative/
+  positive notes have their own images, holds / hold covers) and a preview with labelled rows
+  STRUMS / NORMAL / NEGATIVE (X) / POSITIVE (O) (using `PointClamp` for pixel skins). Notes without their own X/O
   image are drawn like gameplay: tinted (atlas) or lane-coloured (FMM) with the
   X/O overlay. Rows shrink to fit short windows. Verified on screen for both
   bundled skins.
+  - **EDIT / DELETE (2026-12-21, `NoteStyleImporter.Edit.cs`, `ArrowsMenu.cs`, PC and Android):** two buttons
+    above `+ ADD ARROWS` act on the selected skin (no keybinds); dimmed when not possible, with the reason
+    in the info block.
+    - *Neither* for skins shipped in `DefaultMods/notestyles` (`DefaultMods.IsShippedNoteStyle`): `EnsureInstalled`
+      copies their missing files back at every start, so they would return, or end up mixed with the edit.
+    - *Delete only* when `AnalyzeForEdit` can't map **every** file to a creator slot (osu!mania, sub-folder
+      layouts, no-XML pixel sheets, several atlases, unknown files, skins that don't load): SAVE rebuilds the
+      folder from the slots, so an unmapped file would be lost. A new file type written by the creator must
+      be added there, and a new skin.json option to `ReadSkinOptions`, or EDIT drops it.
+    - DELETE asks first (`DrawDeleteConfirm`; Esc / Back = cancel).
+    - EDIT opens the creator on a temp copy (`PrepareEdit`, `fmp_ns_edit_*`): title EDIT ARROWS, SAVE instead of
+      CREATE, tabs locked to the skin's section, no `.ZIP` / `FOLDER`, engine forced to what the game loads
+      (WRONG ENGINE? still works). SAVE (`ReplaceOnImport` → `SwapReplacedStyle`) builds `<name> (saving)`, checks
+      that it loads, deletes the old folder and renames. If the old one can't be deleted (file in use) it is
+      completed from the copy, the new one is dropped and the creator stays open with the error. A hand-written
+      `config.json` (no `autoGenerated: true`) is kept while the XML isn't replaced. Copies left by closing the
+      game mid-edit are removed the next time the menu opens (`CleanStaleEditCopies`, older than 30 min).
+    - If the skin was the one in use, `Game1.NoteStyleName` follows (new name, or the default after DELETE) and
+      `ArrowsMenu.ActiveStyleChanged` makes `Game1` reload and save it even when leaving with BACK.
   - **In-menu skin creator (2026-11-28, `NoteStyle.cs`, `NoteRenderer.cs`, `NoteStyleImporter.cs`, `ArrowsMenu.cs`, `PlatformPaths.cs`):**
     The scrollable `SKINS` column has a `+ ADD ARROWS (FMM / XML)` button (and `I` key)
     opening a 2-pane, 2-tab creator screen inside `ArrowsMenu` (top bar: Skin Name via
@@ -3215,18 +3434,139 @@ Supported layouts (both PNG + XML atlas):
     **`FILES`** for compact `2×2` / `2×3` slots + multi-SFX and **`PROPERTIES`** for sizes,
     opacities, shadow/colorize/FPS, plus a 7-target RGB color tuner covering `noteColors`
     (`L/D/U/R`), `strumColor`, `tintNegative` (Damage X), and `tintPositive` (Good O);
+    **Arrow Filter** (2026-12-21, PROPERTIES, beside Hold Opacity, `DrawFilterCard`): AUTO / BILINEAR /
+    PIXEL → `SkinOptions.Antialiasing` (null / true / false), written as skin.json `"antialiasing"` by every
+    creator (`WriteSkinJson` for Codename / FMM, `StageEngineSkin` for NMV / Psych / V-Slice) and read for
+    every note system in one place, `NoteStyle.LoadFromFolder` → `ReadAntialiasing` → `NoteStyle.Antialiasing`.
+    Gameplay (`Game1.cs` both note batches, `Game1.StageStrumlines.cs`) and the ARROWS list preview pick the
+    sampler with `NoteStyle.UsePointSampling` (= `!Antialiasing`, or `IsPixel` when AUTO), so a pixel skin can
+    be drawn bilinear and a normal one crisp. It is a separate flag on purpose: `IsPixel` also changes how
+    Psych reads a sheet (pixel grid) and how V-Slice cuts holds. The creator preview switches its batch to
+    `PointClamp` the same way (`CreatorPreviewPointSampling`). Dev flags `nearest` / `bilinear`.
+    **colour picker** (2026-12-21): `PICK COLOR` (with a swatch of the current colour) in the colours
+    box, or tapping the chip that is already selected, opens `DrawColorPicker` over the left pane (the live
+    preview stays visible): a saturation/value square + vertical hue bar (drawn from three 256-px
+    premultiplied gradient textures over a hue-filled square, which gives exactly the HSV colour), NEW / OLD
+    swatches (tap OLD to go back), HEX (typed on PC through `TextEntry`; `TextEntry.PromptAsync` on Android,
+    result via `_pendingAndroidHex`; accepts `RRGGBB`, `#RRGGBB`, `RGB`), an R G B readout and 12 quick
+    colours (FNF lanes, grey strum, X / O tints, …). It edits the selected colour live (NMV / Psych
+    re-bakes follow their throttles), keeps the hue for greys, and has OK / CANCEL; Enter = OK, Esc =
+    CANCEL (restores), a tap outside = OK. While it is open it owns the input: `DrawCreator` clears
+    `_creatorHits` / `_creatorSliders` and the picker adds its own; dragging uses `SliderBar.Apply`
+    (now with `Vertical` and `OnValue2D`). Controls are finger-sized (checked at 960×540 with
+    `FMP_TOUCH_SIM=1.35`). The R/G/B sliders stay for fine tuning. Dev harness flag `picker`
+    (e.g. `FMP_OPEN=arrows:xmlpsychdemopicker`).
     right pane is a tight, in-game-spaced animated **falling-notes gameplay preview**):
+    The first tab is **`1. ATLAS XML`** (was "1. CODENAME (ATLAS XML)"): one section for Codename / NMV /
+    Psych / V-Slice (2026-12-21, `ArrowsMenu._atlasEngine`, accent cyan / violet / mint / yellow,
+    `EngineAccent`). **The engine is detected from the files**; there is no engine selector (the 4-button
+    row and a later ENGINE chip were removed at the user's request). `DetectAtlasFormat` (on every pick,
+    reads the XML and note pixels) → V-Slice when the main XML has `noteLeft/Down/Up/Right` and no FNF-base
+    names (`purple0`, `purple hold piece`; some FNF-style sheets such as FMM (XML) use `staticLeft` /
+    `pressLeft` / `confirmLeft` for strums, so those names don't count); Psych when
+    `PsychNoteSkin.IsRgbMaskNotes` sees an RGB mask sheet; Codename when the XML has FNF-base sheet names
+    (`FnfSheetName`: `purple0` / `purple hold`, `arrowLEFT`, `left press` / `left confirm`); otherwise the
+    format is **unknown** (`_atlasFormatKnown = false`). Only then, once both the PNG and XML are in and no
+    skin JSON / V-Slice slot already decides it, **a window over the creator asks "WHICH ENGINE IS THIS SKIN
+    FOR?"** (`UpdateEngineQuestion` / `DrawEngineQuestion`: four large buttons Codename / NMV / Psych /
+    V-Slice with a one-line description each; Esc / Android Back = Codename; it owns the input until
+    answered). The answer (`_engineOverride`) holds for that PNG + XML pair (`_engineOverrideKey`), and is
+    asked once per pair (`_engineAskedKey`); picking other atlas files forgets it. `ResolveAtlasEngine`
+    (every Update, no IO) applies: the answer, else a V-Slice JSON / strumline / hold slot → V-Slice, else
+    an NMV JSON → NMV, else the detected format (`AutoAtlasEngine`). **`WRONG ENGINE?`** (name row,
+    `_wrongEngineRect`, only once the atlas PNG + XML are in) reopens the same window to fix a wrong
+    detection or answer (`_engineAskManual`): it says "Now: Psych Engine (detected / chosen)", marks the
+    current engine CURRENT, adds `AUTO-DETECT (<what detection gives>)` (`UseAutoEngine`), and Esc / Back
+    keeps the current engine. A choice made there wins over the JSON-based detection too. An NMV atlas is the same Psych-style sheet with the same
+    names, so NMV is known by its JSON (without it, it is treated as Psych and not asked). The single
+    **`Skin JSON (NMV / V-Slice)`** slot (`PickTarget.EngineJson`) classifies what is picked
+    (`ClassifyEngineJson`: `assets` object → V-Slice NoteStyle; NMV keys → noteskin; else an error) into
+    `_vsJson` / `_nmvJson`, and its status line says "Codename / Psych needs no JSON" for those. Checked on
+    desktop: Psych `NOTE_assets` → Psych, V-Slice `notes` → V-Slice, NMV atlas + `default.json` → NMV, NMV
+    atlas alone → Psych, `FMM (XML)` → Codename (no question); an atlas with made-up frame names → the
+    question (also at 960×540 touch-simulated), answered → that engine's layout. Dev flag `answer` answers
+    it with Psych (`FMP_OPEN=arrows:xmlpsychdemoanswer`); `wrong` presses WRONG ENGINE?.
+    The FILES slots follow the engine: Codename / Psych / NMV share `DrawAtlasEngineSection` (atlas | skin
+    JSON, X | O, miss sounds; the atlas card title names the engine), V-Slice adds its own set (below).
+    All four share the main PNG+XML, X/O and miss-sound slots; each keeps its own PROPERTIES
+    (`_xmlOpts` / `_nmvOpts` / `_psychOpts` / `_vsliceOpts`; RESET ALL / DEFAULT use
+    `DefaultOptionsForActive`). NMV, Psych and V-Slice are created by
+    `NoteStyleImporter.CreateEngineSkin(EngineSlots)` (replaced `NmvSlots` / `CreateNmvFromSlots`), which
+    lays the folder out with `StageEngineSkin` and imports it; Codename keeps `CreateAtlasFromSlots`.
     1. **Codename (Atlas XML)** — 3 explicit PNG+XML slots in a compact `2×2` grid alongside **multi-file Miss SFX** (`miss`, `miss1..miss20`): **Normal Notes & Strums** (required), **Damage Notes (X)** (`negative.png/.xml`), and **Good / Heal Notes (O)** (`positive.png/.xml`). `NoteStyle.TryLoadVariantAtlas` prioritizes explicit `negative`/`positive` atlases over main-sheet fallbacks and duplicates any partial or single-frame custom sprite (e.g. `BulletNote0000` / `AxeNote0000`) across all 4 lanes so `X`/`O` overlays do not leak onto unmatched lanes; `NoteStyle`/`NoteRenderer` also honor optional `noteColors` and `strumColor` overrides from `skin.json`.
+       **Nightmare Vision sub-section** (2026-12-21): FILES is `Note Atlas (noteTexture)` (PNG+XML, required) |
+       `Noteskin JSON (NMV)` (optional `data/noteskins/<name>.json`; without it NMV's defaults from
+       `NoteSkin.resolveData` apply), Damage (X) | Good (O), miss sounds (full width). The preview is built by
+       `NightmareVisionNoteSkin.BuildPreview` (same code as the game: JSON animation names, RGB shader baked,
+       static strums grey) into `_nmvCache`; its baked textures are disposed on every rebuild
+       (`DisposeNmvCache`), always from `Update`, never while drawing. PROPERTIES: Auto sizes = the JSON's
+       `noteScale` / `receptorScale` (0.7), Hold Opacity 100 % (NMV sustain alpha 1), the Colorize/FPS card is
+       replaced by an info card (RGB coloring from `inGameColoring`, FPS from the JSON), and the L/D/U/R chips
+       edit the main colour (`r`) of each lane's `arrowRGB` (re-baked at most every 0.12 s while dragging;
+       DEFAULT / RESET ALL go back to the JSON's colours, or NMV's). CREATE calls
+       `NoteStyleImporter.CreateEngineSkin` (`StageEngineSkin`, NMV case): copies the atlas as `<stem>.png/.xml` (`NOTE_assets` when the
+       stem is reserved), writes `noteskin.json` (the user's JSON, `noteTexture` = stem, `arrowRGB` with
+       the chosen `r` and the JSON's / default `g` `b`, written as signed ARGB ints like NMV's own
+       `pixel.json`) and a `skin.json` with sizes (only when not Auto), alphas, `strumColor` (read by
+       `NightmareVisionNoteSkin.ApplySkinJson` into `CustomStrumColor`) and X/O tints. Checked on desktop
+       with NMV's `default.json` + `NOTE_assets`: preview colours, properties, and CREATE → listed as
+       "Nightmare Vision" and loaded by `NightmareVisionNoteSkin.Load`.
+       **Psych Engine sub-section** (2026-12-21): FILES is the shared grid with the main card named
+       `NOTE_assets (Psych)`; no JSON (Psych skins have none). CREATE (`StageEngineSkin`, Psych case) copies
+       the atlas as `<stem>.png/.xml` and writes `skin.json` with `"engine": "psych"`, `arrowRGB`
+       (`[[r, g, b] ×4]` hex: `r` = the lane colour, `g` / `b` = `PsychNoteSkin.DefaultRgb`), `useRGBShader`
+       only when forced, plus the common keys; `strumColor` is read by `PsychNoteSkin.ReadConfig` into
+       `CustomStrumColor`. PROPERTIES: Hold Opacity 60 % (Psych sustain alpha 0.6), L/D/U/R = `arrowRGB` r,
+       and an **RGB Shader** card cycling AUTO / ON / OFF (`SkinOptions.UseRgbShader`, null = PsychNoteSkin
+       decides from the sheet).
+       **V-Slice sub-section** (2026-12-21): FILES is `Notes (notes)` (required) | `Strumline (noteStrumline)`
+       (optional PNG+XML; without it the strums come from `notes`), `NOTE_hold_assets.png` (optional 8-column
+       sheet; without it the loader's fallback) | `NoteStyle JSON (V-Slice)` (optional
+       `data/notestyles/<name>.json`), Damage (X) | Good (O), miss sounds. CREATE copies `notes`,
+       `noteStrumline`, `NOTE_hold_assets` under those names and writes `notestyle.json` (the user's JSON, or
+       `DefaultVSliceNoteStyle` = funkin.json's prefixes, scale 0.7, fallback `funkin`) with `assets.note` /
+       `noteStrumline` / `holdNote` `assetPath` pointed at the copied files, and `skin.json` with
+       `noteColors` only when not all white (a render tint in V-Slice). PROPERTIES: Hold Opacity 100 %,
+       an info card instead of Colorize/FPS (animations, FPS and offsets come from the JSON).
+       **Psych / V-Slice preview:** `RebuildStagedPreview` stages the folder with
+       `StageEngineSkin(includeSounds: false)` (X/O left out, sizes kept Auto) in a fresh
+       `%TEMP%/fmp_ns_prev_*` folder, loads it with `NoteStyle.LoadFromFolder` and deletes the folder right
+       away (the loaders read every file up front). So the preview is the loader's output: Psych frames with
+       the RGB shader baked (lane tint White), V-Slice holds cut from the sheet (column `lane*2` body,
+       `lane*2+1` cap) and tinted by the lane colours. It runs only from `Update`, when `StagedKey()` changes
+       (engine, file paths; for Psych also the lane colours and RGB mode), at most every 0.35 s while dragging;
+       picking a file forces it (`RebuildXmlCaches` resets the key). `DisposeStagedPreview` disposes every
+       texture of the loaded style (notes, receptors, holds, hold covers, `HoldTexture`). Errors (e.g. "Not
+       read as a Psych skin") show in the JSON card, the summary line and the bottom of the preview canvas.
+       Checked on desktop (1280×720, `FMP_DEMO_DIR`): Psych `NOTE_assets` from Psych's
+       `assets/shared/images/noteSkins` (RGB shader ON, coloured holds) and V-Slice `notes` /
+       `noteStrumline` / `NOTE_hold_assets` / `funkin.json`; CREATE → "[Psych] Loaded Sparrow NOTE_assets.png
+       (rgb=True …)" and "[VSlice] Loaded 'Funkin'' from notestyle.json (… holdTex=True …)", listed as
+       Psych / V-Slice. NMV and Codename unchanged.
     2. **Funky Maker (FMM)** — `2×3` grid for the 5 PNG slots (`note.png` required; `goodnote.png`, `badnote.png`, `holdtrail.png`, `holdend.png` optional) + **multi-file Miss SFX**, writing `skin.json` (`"noteSystem": "fmm"`, sizes, alphas, `dropShadow`, `noteColors`, `pressedColors`, `strumColor`, `tintNegative`, `tintPositive`). Android pickers use SAF staging via `OpenSingleFileToStagingAsync`, `OpenMultiFilePickerToStagingAsync`, and `OpenDirectoryPickerToStagingAsync`.
 - `Assets/data/notestyles/funkin.json` / `pixel.json` exist but nothing loads
   them (`LoadFromFolder` only reads `funkin.json` inside the style folder).
 
 ### Note splashes
 
-`NoteSplashStyle.LoadFromFolder` looks for `noteSplashes.png`, `splash.png`,
-`notesplash.png` (or any PNG) **paired with an XML atlas**. `splash.json` is
-optional per-splash configuration (offsets, framerate, etc.). Frame names
+`NoteSplashStyle.LoadFromFolder` looks for `noteSplashes*.png`, `splash.png`,
+`notesplash.png` (or any PNG) **paired with an XML atlas** (in root, `noteSplashes/`,
+`images/noteSplashes/`, `images/`, `shared/images/noteSplashes/`, or `shared/images/`).
+`splash.json` is optional per-splash configuration (offsets, framerate, etc.). Frame names
 include `note<dir> splash`, `<color> splash`, `note impact 1 <color>`, etc.
+- **V-Slice note splashes (2026-12-21, `NoteSplashStyle.cs`, `NoteSplashImporter.cs`,
+  `NoteSplashMenu.cs`):** supports V-Slice NoteStyle JSONs (`assets.noteSplash`: library-prefixed
+  `assetPath`, `scale`, `alpha`, `isPixel`, `data.framerateDefault`, `leftSplashes` / `downSplashes` /
+  `upSplashes` / `rightSplashes` with `prefix` and `frameIndices`, including `pixelNoteSplash`).
+  `NoteSplashMenu` displays `"Type: V-Slice"` / `"Type: V-Slice (Pixel)"` and previews pixel splashes
+  with `SamplerState.PointClamp`.
+- **Psych Engine note splashes (2026-12-21, `NoteSplashStyle.cs`, `NoteSplashImporter.cs`,
+  `NoteSplashMenu.cs`):** supports Psych 1.0 companion `<stem>.json` (`animations` grouped by
+  `noteData % 4`, `prefix`, `indices`, `fps` range averaged, `scale`, `allowRGB`, `rgb` overrides)
+  and Psych 0.7 `<stem>.txt` (prefix + min/max fps), default alpha `0.6` (`splashAlpha`; overridable
+  by `splash.json`), and cached per-lane RGB shader baking (`PsychNoteSkin.BakeRgbTexture`) for
+  RGB-masked splash sheets. `NoteSplashImporter` allows `.txt` and scans Psych subfolders;
+  `NoteSplashMenu` displays `"Type: Psych Engine"`.
 
 - **Default splash (fork):** `mods/notesplashes/FMM (Default)/`, a recreation
   of the original FMM splash (`noteSplashes.png/.xml`, generic `splash` frames,
@@ -3839,12 +4179,21 @@ After any change:
 them): `FMP_WINDOW=1200x540` (window size; 1200x540 = a 2400x1080 phone at half size),
 `FMP_TOUCH_SIM=1.5` (act as a touch screen with that `UiScale.Touch`; `PointerInput.IsTouch` is
 true), `FMP_OPEN=settings[:tab] | freeplay | editors | credits | replays | online[:screen] | modsfolder |
-folderaccess | notice | level | pause | exit | stickers | arrowcam[:area[:seconds]]` (`level` / `pause` / `arrowcam` load `FMP_LEVEL=<path>`;
+folderaccess | notice | level | play | pause | exit | stickers | arrowcam[:area[:seconds]]` (`level` / `play` / `pause` / `arrowcam` load `FMP_LEVEL=<path>`;
+`play` also starts the song by itself on the loading screen, with no pause;
 `arrowcam` opens the Arrow Camera Editor, optionally with that area (1-based) selected and the playhead there; `online:` takes
 `create`, `browser`, `settings`, `top`, `recent`, `stats`, `detail` (first recent match), and
 `rooms` / `room`, which fill `RoomClient` with a made-up room list / waiting room,
 `RoomClient.Dev.cs`, so those screens can be checked without the server; `notice` shows the
-`NoticeWindow`), `FMP_SHOT=out.png` + `FMP_SHOT_DELAY=4`
+`NoticeWindow`; `arrows:<mode>` opens the ADD ARROWS creator, `ArrowsMenu.DevOpen`: `xml…` / `fmm…` /
+`osk`, plus `props` = PROPERTIES, `nmv` / `psych` / `vslice` = which demo files to load (the engine itself is then detected),
+`demo` = load bundled demo files (with an engine: its files from `FMP_DEMO_DIR=<skin folder>`, through
+`DevLoadEngineDemo`: NMV = an atlas + noteskin JSON, Psych = `NOTE_assets` (or the first PNG+XML pair),
+V-Slice = `notes`, `noteStrumline`, `NOTE_hold_assets` and the NoteStyle JSON), `create` = press
+CREATE, e.g. `FMP_OPEN=arrows:xmlpsychdemo`; the harness splits `FMP_OPEN` on `:`, so a path cannot go
+in it; `arrows:skin=<name>[+edit][+props][+nearest][+name=<new>][+save][+delete][+deleteyes][+close]` selects an
+installed skin and runs those steps in order: **`save` / `deleteyes` change the real notestyles folder**, so use copies),
+`FMP_SHOT=out.png` + `FMP_SHOT_DELAY=4`
 (save the window as a PNG after that many seconds and quit). Example (Git Bash, from
 `FunkyMakerPlayer/bin/Debug/net10.0`):
 `FMP_WINDOW=1200x540 FMP_TOUCH_SIM=1.5 FMP_OPEN=settings:2 FMP_SHOT=shot.png ./FunkyMakerPlayer.exe`.

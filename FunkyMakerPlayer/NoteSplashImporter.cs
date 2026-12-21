@@ -43,7 +43,7 @@ public static class NoteSplashImporter
 
     private static readonly HashSet<string> AllowedExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
-        ".png", ".xml", ".json"
+        ".png", ".xml", ".json", ".txt"
     };
 
     public static ImportResult CreateFromSlots(
@@ -154,13 +154,21 @@ public static class NoteSplashImporter
 
     private static string? FindPngAndXmlDirectory(string dir, int depth)
     {
-        if (!Directory.Exists(dir) || depth > 3) return null;
-        if (Directory.GetFiles(dir, "*.png").Any(p => File.Exists(Path.ChangeExtension(p, ".xml"))))
+        if (!Directory.Exists(dir) || depth > 5) return null;
+        if (NoteSplashStyle.HasVSliceSplash(dir))
+            return dir;
+        if (CaseInsensitivePaths.FilesWithExtension(dir, ".png").Any(p => CaseInsensitivePaths.Sibling(p, ".xml") != null))
             return dir;
 
-        string shared = Path.Combine(dir, "shared", "images");
-        if (Directory.Exists(shared) && Directory.GetFiles(shared, "*.png").Any(p => File.Exists(Path.ChangeExtension(p, ".xml"))))
-            return shared;
+        foreach (string sub in new[] { "noteSplashes", "images/noteSplashes", "images", "shared/images/noteSplashes", "shared/images" })
+        {
+            string cur = dir;
+            foreach (string part in sub.Split('/'))
+                cur = CaseInsensitivePaths.FindDir(cur, part);
+            if (Directory.Exists(cur) &&
+                CaseInsensitivePaths.FilesWithExtension(cur, ".png").Any(p => CaseInsensitivePaths.Sibling(p, ".xml") != null))
+                return cur;
+        }
 
         foreach (string sub in Directory.GetDirectories(dir))
         {
@@ -272,7 +280,7 @@ public static class NoteSplashImporter
 
     private static void CopyAllowedTree(string srcDir, string dstDir, int depth)
     {
-        if (depth > 4) return;
+        if (depth > 6) return;
         Directory.CreateDirectory(dstDir);
         foreach (var file in Directory.GetFiles(srcDir))
         {

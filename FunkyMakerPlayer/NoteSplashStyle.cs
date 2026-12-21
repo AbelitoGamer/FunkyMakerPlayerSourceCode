@@ -103,6 +103,15 @@ public class NoteSplashStyle
     /// <summary>Whether to colorize splash by lane color. Default: false (use texture colors).</summary>
     public bool ColorizeByLane { get; set; } = false;
 
+    /// <summary>Loaded from a Psych Engine (0.7 / 1.0) splash layout, config JSON/TXT, or RGB mask.</summary>
+    public bool IsPsychEngine { get; set; } = false;
+
+    /// <summary>Loaded from a V-Slice (FunkinCrew/Funkin) NoteStyle JSON <c>assets.noteSplash</c>.</summary>
+    public bool IsVSlice { get; set; } = false;
+
+    /// <summary>Pixel-art splash (e.g. V-Slice <c>pixelNoteSplash</c>); previewed with PointClamp.</summary>
+    public bool IsPixel { get; set; } = false;
+
     /// <summary>
     /// Checks if this style has texture-based splash animations.
     /// Returns false if using programmatic fallback.
@@ -112,10 +121,17 @@ public class NoteSplashStyle
 
     private static readonly string[] Directions = { "Left", "Down", "Up", "Right" };
     private static readonly string[] ColorNames = { "purple", "blue", "green", "red" };
+    private static readonly string[] SplashSubDirs =
+    {
+        "", "noteSplashes", "images/noteSplashes", "images",
+        "shared/images/noteSplashes", "shared/images"
+    };
 
     /// <summary>
     /// Loads a notesplash style from a specific folder.
-    /// Searches for: noteSplashes.png/xml, splash.png/xml, or any PNG+XML with "splash" in name.
+    /// Searches for: noteSplashes*.png/xml, splash.png/xml, or any PNG+XML pair (including Psych
+    /// <c>noteSplashes/</c>, <c>images/noteSplashes/</c>, and V-Slice <c>shared/images/</c> subfolders).
+    /// Supports Psych Engine 1.0 companion <c>&lt;stem&gt;.json</c>, 0.7 <c>&lt;stem&gt;.txt</c>, and RGB-masked sheets.
     /// Returns null if no valid files found (will use programmatic fallback).
     /// </summary>
     public static NoteSplashStyle? LoadFromFolder(string folderPath, GraphicsDevice gd)
@@ -124,132 +140,74 @@ public class NoteSplashStyle
         {
             var style = new NoteSplashStyle();
 
+            // ── Check V-Slice NoteStyle JSON (assets.noteSplash) first ───────
+            if (TryLoadVSliceSplash(folderPath, style, gd))
+            {
+                ApplySplashJsonOverrides(folderPath, style);
+                return style;
+            }
+
             // ── Find notesplash PNG+XML ───────────────────────────────────────
-            string? splashPng = null, splashXml = null;
-            string[] candidates = { "noteSplashes.png", "splash.png", "notesplash.png" };
-            
-            // Any letter case (fork: Android's file system is case-sensitive, "noteSplashes.PNG" from
-            // Windows wasn't found there).
-            foreach (var c in candidates)
-            {
-                string p = CaseInsensitivePaths.Find(folderPath, c);
-                string x = CaseInsensitivePaths.Find(folderPath, Path.ChangeExtension(c, ".xml"));
-                if (File.Exists(p) && File.Exists(x)) { splashPng = p; splashXml = x; break; }
-            }
+            var pair = FindSplashPair(folderPath);
+            if (pair == null) return null;
 
-            // Check shared/images subfolder (VSlice layout)
-            if (splashPng == null)
-            {
-                string sub = Path.Combine(folderPath, "shared", "images");
-                foreach (var c in candidates)
-                {
-                    string p = CaseInsensitivePaths.Find(sub, c);
-                    string x = CaseInsensitivePaths.Find(sub, Path.ChangeExtension(c, ".xml"));
-                    if (File.Exists(p) && File.Exists(x)) { splashPng = p; splashXml = x; break; }
-                }
-            }
-
-            // NEW: If still not found, search for ANY PNG+XML pair in the folder
-            if (splashPng == null)
-            {
-                try
-                {
-                    var pngFiles = Directory.GetFiles(folderPath)
-                        .Where(f => f.EndsWith(".png", StringComparison.OrdinalIgnoreCase));
-                    foreach (var png in pngFiles)
-                    {
-                        string xml = CaseInsensitivePaths.Find(folderPath, Path.GetFileNameWithoutExtension(png) + ".xml");
-                        if (File.Exists(xml))
-                        {
-                            splashPng = png;
-                            splashXml = xml;
-                            Console.WriteLine($"[NoteSplash] Auto-detected splash files: {Path.GetFileName(png)} + {Path.GetFileName(xml)}");
-                            break;
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    Console.WriteLine($"[NoteSplash] Error searching for PNG+XML files: {ex.Message}");
-                }
-            }
-
-            // No texture files found → use programmatic fallback
-            if (splashPng == null) return null;
+            string splashPng = pair.Value.Png;
+            string splashXml = pair.Value.Xml;
 
             Texture2D splashTex;
             using (var fs = File.OpenRead(splashPng))
                 splashTex = Texture2D.FromStream(gd, fs);
-            var atlas = new TextureAtlas(splashTex, File.ReadAllText(splashXml!));
+            var atlas = new TextureAtlas(splashTex, File.ReadAllText(splashXml));
 
-            // ── Load splash frames for each lane ──────────────────────────────
-            // Standard naming: "noteX splash" where X = Left/Down/Up/Right
-            // Alternative: "X splash" or color-based "purple splash", "blue splash", etc.
-            for (int lane = 0; lane < 4; lane++)
+            // ── Load splash frames (Psych 1.0 JSON -> Psych 0.7 TXT -> standard prefixes) ──
+            bool? psychAllowRgb = null;
+            Color[,]? psychPalette = null;
+            bool loadedFromPsychConfig = TryLoadPsychSplashJson(splashPng, atlas, style, out psychAllowRgb, out psychPalette)
+                                      || TryLoadPsychSplashTxt(splashPng, atlas, style);
+
+            if (!loadedFromPsychConfig)
             {
-                var variants = LoadLaneVariants(atlas, Directions[lane], ColorNames[lane]);
-                style.Variants[lane].AddRange(variants);
-                style.SplashFrames[lane] = variants.Count > 0 ? variants[0] : null;
+                // Standard naming: "noteX splash" where X = Left/Down/Up/Right
+                // Alternative: "X splash" or color-based "purple splash", "blue splash", etc.
+                for (int lane = 0; lane < 4; lane++)
+                {
+                    var variants = LoadLaneVariants(atlas, Directions[lane], ColorNames[lane]);
+                    style.Variants[lane].AddRange(variants);
+                    style.SplashFrames[lane] = variants.Count > 0 ? variants[0] : null;
+                }
+            }
+
+            if (pair.Value.FromPsychSubdir && !style.IsPsychEngine)
+            {
+                style.IsPsychEngine = true;
+                style.Alpha = 0.6f;
+            }
+
+            // ── Psych Engine RGB shader baking (RGBPalette / PixelSplashShader) ──
+            var firstLaneFrames = new AtlasFrame?[4];
+            for (int lane = 0; lane < 4; lane++)
+                firstLaneFrames[lane] = style.SplashFrames[lane] is { Count: > 0 } lf ? lf[0] : null;
+
+            bool detectedRgb = PsychNoteSkin.IsRgbMaskNotes(firstLaneFrames);
+            bool shouldBakeRgb = psychAllowRgb switch
+            {
+                true => detectedRgb || psychPalette != null,
+                false => false,
+                null => detectedRgb,
+            };
+
+            if (shouldBakeRgb)
+            {
+                if (!style.IsPsychEngine)
+                {
+                    style.IsPsychEngine = true;
+                    style.Alpha = 0.6f;
+                }
+                BakePsychSplashRgb(gd, style, psychPalette);
             }
 
             // ── Optional splash.json — per-splash configuration ───────────────
-            string splashJson = CaseInsensitivePaths.Find(folderPath, "splash.json");
-            if (File.Exists(splashJson))
-            {
-                try
-                {
-                    var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(splashJson));
-                    var root = doc.RootElement;
-
-                    if (root.TryGetProperty("fps", out var fps))
-                        style.AnimationFps = Math.Max(1f, fps.GetSingle());
-                    if (root.TryGetProperty("alpha", out var al) && al.ValueKind == System.Text.Json.JsonValueKind.Number)
-                        style.Alpha = Math.Clamp(al.GetSingle(), 0f, 1f);
-                    if (root.TryGetProperty("fade", out var fd) &&
-                        (fd.ValueKind == System.Text.Json.JsonValueKind.True || fd.ValueKind == System.Text.Json.JsonValueKind.False))
-                        style.Fade = fd.GetBoolean();
-                    if (root.TryGetProperty("colors", out var cols) && cols.ValueKind == System.Text.Json.JsonValueKind.Array)
-                    {
-                        var lc = new[] { Color.White, Color.White, Color.White, Color.White };
-                        int ci = 0;
-                        foreach (var c in cols.EnumerateArray())
-                        {
-                            if (ci >= 4) break;
-                            if (FmmNoteSystem.TryReadColor(c, out var parsed)) lc[ci] = parsed;
-                            ci++;
-                        }
-                        style.LaneColors = lc;
-                    }
-                    if (root.TryGetProperty("scale", out var sc))
-                        style.Scale = sc.GetSingle();
-                    if (root.TryGetProperty("colorizeByLane", out var cbl))
-                        style.ColorizeByLane = cbl.GetBoolean();
-
-                    // Offset arrays: { "offsetX": [0, 0, 0, 0], "offsetY": [0, 0, 0, 0] }
-                    if (root.TryGetProperty("offsetX", out var ox) && ox.ValueKind == System.Text.Json.JsonValueKind.Array)
-                    {
-                        int idx = 0;
-                        foreach (var v in ox.EnumerateArray())
-                        {
-                            if (idx >= 4) break;
-                            style.OffsetX[idx++] = v.GetInt32();
-                        }
-                    }
-                    if (root.TryGetProperty("offsetY", out var oy) && oy.ValueKind == System.Text.Json.JsonValueKind.Array)
-                    {
-                        int idx = 0;
-                        foreach (var v in oy.EnumerateArray())
-                        {
-                            if (idx >= 4) break;
-                            style.OffsetY[idx++] = v.GetInt32();
-                        }
-                    }
-                }
-                catch (Exception exJson)
-                {
-                    Console.Error.WriteLine($"[NoteSplashStyle] splash.json parse error in {folderPath}: {exJson.Message}");
-                }
-            }
+            ApplySplashJsonOverrides(folderPath, style);
 
             return style;
         }
@@ -258,6 +216,196 @@ public class NoteSplashStyle
             Console.Error.WriteLine($"[NoteSplashStyle] Failed to load from {folderPath}: {ex.Message}");
             return null;
         }
+    }
+
+    private static void ApplySplashJsonOverrides(string folderPath, NoteSplashStyle style)
+    {
+        string splashJson = CaseInsensitivePaths.Find(folderPath, "splash.json");
+        if (!File.Exists(splashJson)) return;
+
+        try
+        {
+            var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(splashJson));
+            var root = doc.RootElement;
+
+            if (root.TryGetProperty("fps", out var fps))
+                style.AnimationFps = Math.Max(1f, fps.GetSingle());
+            if (root.TryGetProperty("alpha", out var al) && al.ValueKind == System.Text.Json.JsonValueKind.Number)
+                style.Alpha = Math.Clamp(al.GetSingle(), 0f, 1f);
+            if (root.TryGetProperty("fade", out var fd) &&
+                (fd.ValueKind == System.Text.Json.JsonValueKind.True || fd.ValueKind == System.Text.Json.JsonValueKind.False))
+                style.Fade = fd.GetBoolean();
+            if (root.TryGetProperty("colors", out var cols) && cols.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                var lc = new[] { Color.White, Color.White, Color.White, Color.White };
+                int ci = 0;
+                foreach (var c in cols.EnumerateArray())
+                {
+                    if (ci >= 4) break;
+                    if (FmmNoteSystem.TryReadColor(c, out var parsed)) lc[ci] = parsed;
+                    ci++;
+                }
+                style.LaneColors = lc;
+            }
+            if (root.TryGetProperty("scale", out var sc))
+                style.Scale = sc.GetSingle();
+            if (root.TryGetProperty("colorizeByLane", out var cbl))
+                style.ColorizeByLane = cbl.GetBoolean();
+
+            // Offset arrays: { "offsetX": [0, 0, 0, 0], "offsetY": [0, 0, 0, 0] }
+            if (root.TryGetProperty("offsetX", out var ox) && ox.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                int idx = 0;
+                foreach (var v in ox.EnumerateArray())
+                {
+                    if (idx >= 4) break;
+                    style.OffsetX[idx++] = v.GetInt32();
+                }
+            }
+            if (root.TryGetProperty("offsetY", out var oy) && oy.ValueKind == System.Text.Json.JsonValueKind.Array)
+            {
+                int idx = 0;
+                foreach (var v in oy.EnumerateArray())
+                {
+                    if (idx >= 4) break;
+                    style.OffsetY[idx++] = v.GetInt32();
+                }
+            }
+        }
+        catch (Exception exJson)
+        {
+            Console.Error.WriteLine($"[NoteSplashStyle] splash.json parse error in {folderPath}: {exJson.Message}");
+        }
+    }
+
+    /// <summary>
+    /// Loads V-Slice <c>assets.noteSplash</c> from a NoteStyle JSON (<c>funkin.json</c>, <c>pixel.json</c>, etc.):
+    /// supports library-prefixed <c>assetPath</c>, <c>scale</c>, <c>alpha</c>, <c>isPixel</c>,
+    /// <c>framerateDefault</c>, and <c>leftSplashes</c>/<c>downSplashes</c>/<c>upSplashes</c>/<c>rightSplashes</c>.
+    /// </summary>
+    private static bool TryLoadVSliceSplash(string folderPath, NoteSplashStyle style, GraphicsDevice gd)
+    {
+        string? jsonPath = VSliceNoteSkin.FindVSliceJson(folderPath);
+        if (jsonPath == null) return false;
+
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(jsonPath));
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("assets", out var assets) || assets.ValueKind != System.Text.Json.JsonValueKind.Object)
+                return false;
+            if (!assets.TryGetProperty("noteSplash", out var spEl) || spEl.ValueKind != System.Text.Json.JsonValueKind.Object)
+                return false;
+
+            if (spEl.TryGetProperty("data", out var dataEl) && dataEl.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                dataEl.TryGetProperty("enabled", out var enEl) && enEl.ValueKind == System.Text.Json.JsonValueKind.False)
+                return false;
+
+            string? rawPath = spEl.TryGetProperty("assetPath", out var apEl) && apEl.ValueKind == System.Text.Json.JsonValueKind.String
+                ? apEl.GetString() : null;
+            if (string.IsNullOrWhiteSpace(rawPath)) return false;
+
+            string? png = VSliceNoteSkin.ResolveAsset(folderPath, rawPath, ".png");
+            string? xml = png != null ? CaseInsensitivePaths.Sibling(png, ".xml") : null;
+            if (png == null || xml == null || !File.Exists(xml)) return false;
+
+            Texture2D tex;
+            using (var fs = File.OpenRead(png))
+                tex = Texture2D.FromStream(gd, fs);
+            var atlas = new TextureAtlas(tex, File.ReadAllText(xml));
+
+            string[] laneKeys = { "leftSplashes", "downSplashes", "upSplashes", "rightSplashes" };
+            int loadedLanes = 0;
+            for (int lane = 0; lane < 4; lane++)
+            {
+                if (spEl.TryGetProperty("data", out var dEl) && dEl.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                    dEl.TryGetProperty(laneKeys[lane], out var arr) && arr.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    foreach (var entry in arr.EnumerateArray())
+                    {
+                        if (entry.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+                        string? prefix = entry.TryGetProperty("prefix", out var pEl) && pEl.ValueKind == System.Text.Json.JsonValueKind.String
+                            ? pEl.GetString() : null;
+                        if (string.IsNullOrEmpty(prefix)) continue;
+
+                        var raw = atlas.GetFrames(prefix);
+                        if (raw.Count == 0 && prefix.EndsWith("0", StringComparison.Ordinal) && prefix.Length > 1)
+                            raw = atlas.GetFrames(prefix[..^1]);
+                        if (raw.Count == 0) continue;
+
+                        List<AtlasFrame> frames = raw;
+                        if (entry.TryGetProperty("frameIndices", out var fi) && fi.ValueKind == System.Text.Json.JsonValueKind.Array &&
+                            fi.GetArrayLength() > 0)
+                        {
+                            var picked = new List<AtlasFrame>();
+                            foreach (var v in fi.EnumerateArray())
+                                if (v.ValueKind == System.Text.Json.JsonValueKind.Number)
+                                {
+                                    int idx = v.GetInt32();
+                                    if (idx >= 0 && idx < raw.Count) picked.Add(raw[idx]);
+                                }
+                            if (picked.Count > 0) frames = picked;
+                        }
+                        style.Variants[lane].Add(frames);
+                    }
+                }
+                if (style.Variants[lane].Count == 0)
+                    style.Variants[lane].AddRange(LoadLaneVariants(atlas, Directions[lane], ColorNames[lane]));
+                if (style.Variants[lane].Count > 0)
+                {
+                    style.SplashFrames[lane] = style.Variants[lane][0];
+                    loadedLanes++;
+                }
+            }
+
+            if (loadedLanes == 0)
+            {
+                tex.Dispose();
+                return false;
+            }
+
+            style.IsVSlice = true;
+            if (spEl.TryGetProperty("scale", out var scEl) && scEl.ValueKind == System.Text.Json.JsonValueKind.Number && scEl.GetSingle() > 0f)
+                style.Scale = scEl.GetSingle();
+            if (spEl.TryGetProperty("alpha", out var alEl) && alEl.ValueKind == System.Text.Json.JsonValueKind.Number)
+                style.Alpha = Math.Clamp(alEl.GetSingle(), 0f, 1f);
+            if (spEl.TryGetProperty("isPixel", out var pxEl) && pxEl.ValueKind == System.Text.Json.JsonValueKind.True)
+                style.IsPixel = true;
+            if (spEl.TryGetProperty("data", out var dEl2) && dEl2.ValueKind == System.Text.Json.JsonValueKind.Object &&
+                dEl2.TryGetProperty("framerateDefault", out var fpsEl) && fpsEl.ValueKind == System.Text.Json.JsonValueKind.Number &&
+                fpsEl.GetSingle() > 0f)
+                style.AnimationFps = fpsEl.GetSingle();
+
+            Console.WriteLine($"[NoteSplash] Loaded V-Slice splash from {Path.GetFileName(jsonPath)} " +
+                              $"(pixel={style.IsPixel}, fps={style.AnimationFps:0.##}, scale={style.Scale:0.##}, alpha={style.Alpha:0.##})");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[NoteSplash] V-Slice JSON parse error ({jsonPath}): {ex.Message}");
+            return false;
+        }
+    }
+
+    internal static bool HasVSliceSplash(string folderPath)
+    {
+        string? jsonPath = VSliceNoteSkin.FindVSliceJson(folderPath);
+        if (jsonPath == null) return false;
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(jsonPath));
+            var root = doc.RootElement;
+            if (!root.TryGetProperty("assets", out var assets) || assets.ValueKind != System.Text.Json.JsonValueKind.Object)
+                return false;
+            if (!assets.TryGetProperty("noteSplash", out var spEl) || spEl.ValueKind != System.Text.Json.JsonValueKind.Object)
+                return false;
+            string? rawPath = spEl.TryGetProperty("assetPath", out var apEl) && apEl.ValueKind == System.Text.Json.JsonValueKind.String
+                ? apEl.GetString() : null;
+            if (string.IsNullOrWhiteSpace(rawPath)) return false;
+            string? png = VSliceNoteSkin.ResolveAsset(folderPath, rawPath, ".png");
+            return png != null && CaseInsensitivePaths.Sibling(png, ".xml") != null;
+        }
+        catch { return false; }
     }
 
     /// <summary>
@@ -376,10 +524,8 @@ public class NoteSplashStyle
                 string name = Path.GetFileName(dir);
                 if (string.IsNullOrEmpty(name) || DefaultMods.IsDefaultSplash(name)) continue;
 
-                // Accept any folder that has at least one PNG and one XML
-                bool hasPng = CaseInsensitivePaths.HasFileWithExtension(dir, ".png");
-                bool hasXml = CaseInsensitivePaths.HasFileWithExtension(dir, ".xml");
-                if (hasPng && hasXml)
+                // Accept any folder that has a V-Slice noteSplash JSON or PNG+XML (root or Psych/V-Slice subdirs)
+                if (HasVSliceSplash(dir) || FindSplashPair(dir) != null)
                     styles.Add(name);
             }
         }
@@ -401,6 +547,325 @@ public class NoteSplashStyle
     public static bool IsBuiltIn(string? name) =>
         name != null && (name.Equals(DefaultMods.SimpleSplashName, StringComparison.OrdinalIgnoreCase) ||
                          name.StartsWith("Particles:", StringComparison.Ordinal));
+
+    // ── Psych Engine (0.7 / 1.0) splash discovery, JSON/TXT parsing & RGB baking ──
+
+    private static (string Png, string Xml, bool FromPsychSubdir)? FindSplashPair(string folderPath)
+    {
+        string[] preferredNames = { "noteSplashes.png", "splash.png", "notesplash.png" };
+
+        foreach (string sub in SplashSubDirs)
+        {
+            string? dir = string.IsNullOrEmpty(sub) ? folderPath : ResolveDir(folderPath, sub);
+            if (dir == null) continue;
+            bool fromPsychSub = sub.Contains("noteSplashes", StringComparison.OrdinalIgnoreCase);
+
+            foreach (string name in preferredNames)
+            {
+                string p = CaseInsensitivePaths.Find(dir, name);
+                string? x = File.Exists(p) ? CaseInsensitivePaths.Sibling(p, ".xml") : null;
+                if (x != null) return (p, x, fromPsychSub);
+            }
+
+            var pngs = CaseInsensitivePaths.FilesWithExtension(dir, ".png");
+            // Prefer Psych splash variants like noteSplashes-diamond.png / noteSplashes-electric.png
+            foreach (string png in pngs)
+            {
+                string stem = Path.GetFileNameWithoutExtension(png);
+                if (!stem.StartsWith("noteSplashes", StringComparison.OrdinalIgnoreCase)) continue;
+                string? xml = CaseInsensitivePaths.Sibling(png, ".xml");
+                if (xml != null) return (png, xml, true);
+            }
+
+            foreach (string png in pngs)
+            {
+                string? xml = CaseInsensitivePaths.Sibling(png, ".xml");
+                if (xml != null) return (png, xml, fromPsychSub);
+            }
+        }
+        return null;
+    }
+
+    private static string? ResolveDir(string root, string rel)
+    {
+        string cur = root;
+        foreach (string part in rel.Split('/'))
+        {
+            if (string.IsNullOrEmpty(part)) continue;
+            cur = CaseInsensitivePaths.FindDir(cur, part);
+            if (!Directory.Exists(cur)) return null;
+        }
+        return cur;
+    }
+
+    /// <summary>
+    /// Parses Psych Engine 1.0 <c>&lt;stem&gt;.json</c> (NoteSplash.hx: animations, scale, allowRGB, rgb).
+    /// Returns false if no Psych splash JSON exists next to <paramref name="splashPng"/>.
+    /// </summary>
+    private static bool TryLoadPsychSplashJson(
+        string splashPng,
+        TextureAtlas atlas,
+        NoteSplashStyle style,
+        out bool? allowRgb,
+        out Color[,]? customPalette)
+    {
+        allowRgb = null;
+        customPalette = null;
+
+        string? jsonPath = CaseInsensitivePaths.Sibling(splashPng, ".json");
+        if (jsonPath == null || !File.Exists(jsonPath)) return false;
+
+        try
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(File.ReadAllText(jsonPath));
+            var root = doc.RootElement;
+            if (root.ValueKind != System.Text.Json.JsonValueKind.Object) return false;
+            if (!root.TryGetProperty("animations", out var animsEl) ||
+                animsEl.ValueKind != System.Text.Json.JsonValueKind.Object)
+                return false;
+
+            var entries = new List<(int NoteData, string Prefix, int[]? Indices, float Fps)>();
+            foreach (var prop in animsEl.EnumerateObject())
+            {
+                var a = prop.Value;
+                if (a.ValueKind != System.Text.Json.JsonValueKind.Object) continue;
+                string prefix = a.TryGetProperty("prefix", out var pEl) && pEl.ValueKind == System.Text.Json.JsonValueKind.String
+                    ? (pEl.GetString() ?? "") : "";
+                if (string.IsNullOrEmpty(prefix)) continue;
+
+                int noteData = a.TryGetProperty("noteData", out var ndEl) && ndEl.ValueKind == System.Text.Json.JsonValueKind.Number
+                    ? ndEl.GetInt32() : 0;
+
+                float fps = 24f;
+                if (a.TryGetProperty("fps", out var fpsEl) && fpsEl.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    float sum = 0f;
+                    int count = 0;
+                    foreach (var v in fpsEl.EnumerateArray())
+                    {
+                        if (v.ValueKind == System.Text.Json.JsonValueKind.Number)
+                        {
+                            sum += Math.Max(1f, v.GetSingle());
+                            count++;
+                        }
+                    }
+                    if (count > 0) fps = sum / count;
+                }
+
+                int[]? indices = null;
+                if (a.TryGetProperty("indices", out var idxEl) && idxEl.ValueKind == System.Text.Json.JsonValueKind.Array &&
+                    idxEl.GetArrayLength() > 0)
+                {
+                    var list = new List<int>();
+                    foreach (var v in idxEl.EnumerateArray())
+                        if (v.ValueKind == System.Text.Json.JsonValueKind.Number) list.Add(v.GetInt32());
+                    if (list.Count > 0) indices = list.ToArray();
+                }
+
+                entries.Add((noteData, prefix, indices, fps));
+            }
+
+            if (entries.Count == 0) return false;
+
+            entries.Sort((x, y) => x.NoteData.CompareTo(y.NoteData));
+            bool setFps = false;
+            int loadedCount = 0;
+            foreach (var e in entries)
+            {
+                var rawFrames = atlas.GetFrames(e.Prefix);
+                if (rawFrames.Count == 0) continue;
+
+                List<AtlasFrame> frames;
+                if (e.Indices != null)
+                {
+                    frames = new List<AtlasFrame>(e.Indices.Length);
+                    foreach (int idx in e.Indices)
+                        if (idx >= 0 && idx < rawFrames.Count) frames.Add(rawFrames[idx]);
+                    if (frames.Count == 0) continue;
+                }
+                else
+                {
+                    frames = rawFrames;
+                }
+
+                int lane = ((e.NoteData % 4) + 4) % 4;
+                style.Variants[lane].Add(frames);
+                style.SplashFrames[lane] ??= frames;
+                if (!setFps) { style.AnimationFps = Math.Max(1f, e.Fps); setFps = true; }
+                loadedCount++;
+            }
+
+            if (loadedCount == 0) return false;
+
+            style.IsPsychEngine = true;
+            style.Alpha = 0.6f; // Psych ClientPrefs.data.splashAlpha default
+
+            if (root.TryGetProperty("scale", out var scEl) && scEl.ValueKind == System.Text.Json.JsonValueKind.Number)
+            {
+                float sc = scEl.GetSingle();
+                if (sc > 0f) style.Scale = sc;
+            }
+
+            allowRgb = true;
+            if (root.TryGetProperty("allowRGB", out var arEl))
+            {
+                if (arEl.ValueKind == System.Text.Json.JsonValueKind.False) allowRgb = false;
+                else if (arEl.ValueKind == System.Text.Json.JsonValueKind.True) allowRgb = true;
+            }
+
+            // NoteSplash.hx L204-237: config.rgb is an array of up to 3 { r, g, b } overrides
+            if (root.TryGetProperty("rgb", out var rgbEl) && rgbEl.ValueKind == System.Text.Json.JsonValueKind.Array &&
+                rgbEl.GetArrayLength() > 0)
+            {
+                var pal = new Color[4, 3];
+                for (int l = 0; l < 4; l++)
+                    for (int c = 0; c < 3; c++)
+                        pal[l, c] = PsychNoteSkin.FromRgb(PsychNoteSkin.DefaultRgb[l, c]);
+
+                bool anyOverride = false;
+                int channel = 0;
+                foreach (var entry in rgbEl.EnumerateArray())
+                {
+                    if (channel >= 3) break;
+                    if (entry.ValueKind == System.Text.Json.JsonValueKind.Object)
+                    {
+                        int? r = TryGetNonNegInt(entry, "r");
+                        int? g = TryGetNonNegInt(entry, "g");
+                        int? b = TryGetNonNegInt(entry, "b");
+                        for (int l = 0; l < 4; l++)
+                        {
+                            var fallback = pal[l, channel];
+                            pal[l, channel] = new Color(
+                                Math.Clamp(r ?? fallback.R, 0, 255),
+                                Math.Clamp(g ?? fallback.G, 0, 255),
+                                Math.Clamp(b ?? fallback.B, 0, 255));
+                        }
+                        anyOverride = true;
+                    }
+                    channel++;
+                }
+                if (anyOverride) customPalette = pal;
+            }
+
+            Console.WriteLine($"[NoteSplash] Loaded Psych JSON {Path.GetFileName(jsonPath)} (anims={loadedCount}, allowRGB={allowRgb}, scale={style.Scale:0.##})");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[NoteSplash] Psych JSON parse error ({jsonPath}): {ex.Message}");
+            return false;
+        }
+    }
+
+    private static int? TryGetNonNegInt(System.Text.Json.JsonElement obj, string prop)
+    {
+        if (obj.TryGetProperty(prop, out var el) && el.ValueKind == System.Text.Json.JsonValueKind.Number)
+        {
+            int v = el.GetInt32();
+            if (v >= 0) return v;
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// Parses Psych Engine 0.7 <c>&lt;stem&gt;.txt</c> splash config (line 0: prefix, line 1: "minFps maxFps").
+    /// </summary>
+    private static bool TryLoadPsychSplashTxt(string splashPng, TextureAtlas atlas, NoteSplashStyle style)
+    {
+        string? txtPath = CaseInsensitivePaths.Sibling(splashPng, ".txt");
+        if (txtPath == null || !File.Exists(txtPath)) return false;
+
+        try
+        {
+            var lines = File.ReadAllLines(txtPath)
+                .Select(l => l.Trim())
+                .Where(l => l.Length > 0)
+                .ToArray();
+            if (lines.Length == 0) return false;
+
+            string animPrefix = lines[0];
+            float fps = 24f;
+            if (lines.Length > 1)
+            {
+                var parts = lines[1].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (parts.Length >= 2 &&
+                    float.TryParse(parts[0], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float minF) &&
+                    float.TryParse(parts[1], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float maxF))
+                {
+                    fps = Math.Max(1f, (minF + maxF) * 0.5f);
+                }
+            }
+
+            int loaded = 0;
+            for (int lane = 0; lane < 4; lane++)
+            {
+                AddVariants(atlas, $"{animPrefix} {ColorNames[lane]}", style.Variants[lane]);
+                if (style.Variants[lane].Count > 0)
+                {
+                    style.SplashFrames[lane] = style.Variants[lane][0];
+                    loaded++;
+                }
+            }
+            if (loaded == 0) return false;
+
+            style.IsPsychEngine = true;
+            style.AnimationFps = fps;
+            style.Alpha = 0.6f;
+            Console.WriteLine($"[NoteSplash] Loaded Psych 0.7 TXT {Path.GetFileName(txtPath)} (prefix='{animPrefix}', fps={fps:0.##})");
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"[NoteSplash] Psych TXT parse error ({txtPath}): {ex.Message}");
+            return false;
+        }
+    }
+
+    private static void BakePsychSplashRgb(GraphicsDevice gd, NoteSplashStyle style, Color[,]? customPalette)
+    {
+        var palette = customPalette ?? new Color[4, 3];
+        if (customPalette == null)
+        {
+            for (int l = 0; l < 4; l++)
+                for (int c = 0; c < 3; c++)
+                    palette[l, c] = PsychNoteSkin.FromRgb(PsychNoteSkin.DefaultRgb[l, c]);
+        }
+
+        var cache = new Dictionary<(int Lane, Texture2D Tex, Rectangle Src), Texture2D>();
+        for (int lane = 0; lane < 4; lane++)
+        {
+            var variants = style.Variants[lane];
+            for (int v = 0; v < variants.Count; v++)
+            {
+                var srcList = variants[v];
+                var bakedList = new List<AtlasFrame>(srcList.Count);
+                foreach (var f in srcList)
+                {
+                    var key = (lane, f.Texture, f.Source);
+                    if (!cache.TryGetValue(key, out var bakedTex))
+                    {
+                        bakedTex = PsychNoteSkin.BakeRgbTexture(gd, f.Texture, f.Source,
+                            palette[lane, 0], palette[lane, 1], palette[lane, 2], 1f);
+                        cache[key] = bakedTex;
+                    }
+                    bakedList.Add(new AtlasFrame
+                    {
+                        Texture = bakedTex,
+                        Source = new Rectangle(0, 0, f.Source.Width, f.Source.Height),
+                        OffsetX = f.OffsetX,
+                        OffsetY = f.OffsetY,
+                        FrameW = f.FrameW,
+                        FrameH = f.FrameH,
+                        Rotated = f.Rotated,
+                        Name = f.Name,
+                    });
+                }
+                variants[v] = bakedList;
+            }
+            if (variants.Count > 0)
+                style.SplashFrames[lane] = variants[0];
+        }
+    }
 
     /// <summary>
     /// Loads a splash style by name. The default loads mods/notesplashes/FMM (Default)/ (shipped

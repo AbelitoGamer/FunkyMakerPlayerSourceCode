@@ -202,7 +202,8 @@ public partial class Game1
     /// <summary>Scene hook: draws the stage strumlines that belong below object <paramref name="objIdx"/>.</summary>
     private void DrawStageStrumlinesBelow(int objIdx)
     {
-        _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied, SamplerState.LinearClamp,
+        var sampler = _noteStyle?.UsePointSampling == true ? SamplerState.PointClamp : SamplerState.LinearClamp;
+        _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied, sampler,
             null, null, null, RtScaleMatrix);
         for (int i = _noteRenderers.Count - 1; i >= 1; i--)
         {
