@@ -2979,6 +2979,9 @@ public class ArrowsMenu : IScreenOverlay
         return 0.65f;
     }
 
+    /// <summary>Pixel sheet (Psych / V-Slice): its own scale is around 6x, out of the normal 0.2-1.3x sliders.</summary>
+    private bool IsPixelSizedSkin => IsStagedEngine && _stagedNoteScale > 1.3f;
+
     private float ResolveEffectiveStrumScale()
     {
         if (ActiveOptions.ReceptorScale is float rs) return rs;
@@ -3000,11 +3003,12 @@ public class ArrowsMenu : IScreenOverlay
         int rowH = Math.Min(Sc(110, u), Math.Max(42, (topAvail - gap * 2) / 3));
 
         // Row 0: Note Size | Strum Size
+        var (minScale, maxScale, scaleStep) = IsPixelSizedSkin ? (1f, 12f, 0.25f) : (0.20f, 1.30f, 0.03f);
         float curNoteScale = ResolveEffectiveNoteScale();
         DrawSliderCard(sb, new Rectangle(x, y, colW, rowH),
             "Note Size",
             opts.NoteScale == null ? $"Auto ({curNoteScale:0.00}x)" : $"{curNoteScale:0.00}x",
-            curNoteScale, 0.20f, 1.30f, 0.03f,
+            curNoteScale, minScale, maxScale, scaleStep,
             v => { opts.NoteScale = MathF.Round(v, 2); },
             hasAuto: true, isAuto: opts.NoteScale == null, onAuto: () => opts.NoteScale = null,
             accent, u, sh);
@@ -3013,7 +3017,7 @@ public class ArrowsMenu : IScreenOverlay
         DrawSliderCard(sb, new Rectangle(rx, y, rw, rowH),
             "Strum Size",
             opts.ReceptorScale == null ? $"Follow ({curStrumScale:0.00}x)" : $"{curStrumScale:0.00}x",
-            curStrumScale, 0.20f, 1.30f, 0.03f,
+            curStrumScale, minScale, maxScale, scaleStep,
             v => { opts.ReceptorScale = MathF.Round(v, 2); },
             hasAuto: true, isAuto: opts.ReceptorScale == null, onAuto: () => opts.ReceptorScale = null,
             accent, u, sh);
@@ -3817,7 +3821,7 @@ public class ArrowsMenu : IScreenOverlay
         bool isFmm = _creatorTab == CreatorTab.Fmm;
         float defaultScale = isFmm && _fmmNote.Preview != null && !_fmmNote.Preview.IsDisposed
             ? Math.Clamp(102f / Math.Max(1, _fmmNote.Preview.Width), 0.15f, 2.0f)
-            : 0.65f;
+            : IsPixelSizedSkin ? _stagedNoteScale : 0.65f;
         float noteRatio = Math.Clamp(ResolveEffectiveNoteScale() / Math.Max(0.1f, defaultScale), 0.45f, 1.50f);
         float strumRatio = Math.Clamp(ResolveEffectiveStrumScale() / Math.Max(0.1f, defaultScale), 0.45f, 1.50f);
 

@@ -175,6 +175,9 @@ public static class PsychNoteSkin
 
     // ── Sparrow skin loader ──────────────────────────────────────────────────
 
+    /// <summary>Widest note frame of an XML sheet still read as pixel art (Psych's are 17 px).</summary>
+    private const float PixelNoteMaxWidth = 40f;
+
     private static NoteStyle? BuildSparrowStyle(
         string folderPath,
         string pngPath,
@@ -185,18 +188,24 @@ public static class PsychNoteSkin
         bool useRgb,
         GraphicsDevice gd)
     {
+        // Pixel sheet with an XML (17 px frames): daPixelZoom instead of 0.7, like the no-XML grid. Normal notes
+        // are ~150 px, so the frame size tells them apart; skin.json "isPixel" forces either.
+        float noteW = rawNotes.Where(f => f != null).Max(f => f!.FrameW);
+        bool isPixel = cfg.IsPixelOverride ?? noteW <= PixelNoteMaxWidth;
+        float defaultScale = isPixel ? 6f * (17f / Math.Max(1f, noteW)) : 0.7f;
+
         // Note.initializeGlobalRGBShader: non-pixel stages read arrowRGB only (arrowRGBPixel is for pixel stages)
-        var palette = BuildPalette(DefaultRgb, cfg.CustomRgb);
+        var palette = isPixel ? BuildPalette(DefaultRgbPixel, cfg.CustomRgbPixel ?? cfg.CustomRgb) : BuildPalette(DefaultRgb, cfg.CustomRgb);
         var bakeCache = new Dictionary<(int Lane, Texture2D Tex, Rectangle Src), Texture2D>();
 
         var style = new NoteStyle
         {
             IsPsychEngine = true,
-            IsPixel = false,
-            NoteScale = cfg.NoteScale ?? 0.7f,
-            ReceptorScale = cfg.ReceptorScale ?? 0.7f,
+            IsPixel = isPixel,
+            NoteScale = cfg.NoteScale ?? defaultScale,
+            ReceptorScale = cfg.ReceptorScale ?? defaultScale,
             ColorizeByLane = false,
-            StateFps = { [0] = 24f, [1] = 24f, [2] = 24f, [3] = 24f },
+            StateFps = { [0] = 24f, [1] = isPixel ? 12f : 24f, [2] = 24f, [3] = 24f }, // StrumNote.hx pixel press = 12
         };
 
         for (int lane = 0; lane < 4; lane++)
@@ -239,7 +248,7 @@ public static class PsychNoteSkin
         ApplyConfigToStyle(cfg, style);
         LoadPsychVariantsAndSounds(folderPath, gd, style, rawNotes, useRgb, cfg);
 
-        Console.WriteLine($"[Psych] Loaded Sparrow {Path.GetFileName(pngPath)} (rgb={useRgb}, " +
+        Console.WriteLine($"[Psych] Loaded Sparrow {Path.GetFileName(pngPath)} (pixel={isPixel}, rgb={useRgb}, " +
                           $"noteScale={style.NoteScale:0.##}, receptorScale={style.ReceptorScale:0.##})");
         return style;
     }

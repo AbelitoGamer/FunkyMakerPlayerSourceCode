@@ -3408,6 +3408,11 @@ Supported layouts (both PNG + XML atlas):
   image are drawn like gameplay: tinted (atlas) or lane-coloured (FMM) with the
   X/O overlay. Rows shrink to fit short windows. Verified on screen for both
   bundled skins.
+  - **Pixel sheets with an XML (Psych, 2026-12-21, `PsychNoteSkin.BuildSparrowStyle`):** note frames up to 40 px
+    wide (Psych's are 17; normal ones ~150) load like the no-XML grid: `IsPixel`, `daPixelZoom` 6 normalised to
+    17 px, `arrowRGBPixel`, press at 12 fps, nearest filter. Before, they got 0.7 and showed as ~12 px arrows.
+    skin.json `isPixel` forces it and `noteScale` / `receptorScale` still win. For such skins the creator's size
+    sliders go 1-12x (`IsPixelSizedSkin`).
   - **EDIT / DELETE (2026-12-21, `NoteStyleImporter.Edit.cs`, `ArrowsMenu.cs`, PC and Android):** two buttons
     above `+ ADD ARROWS` act on the selected skin (no keybinds); dimmed when not possible, with the reason
     in the info block.
