@@ -17,6 +17,7 @@ namespace FunkyMakerPlayer;
 /// screen to open after start (<c>level</c> / <c>pause</c> load <c>FMP_LEVEL</c>; <c>pause</c> pauses 6 s in).</item>
 /// <item><c>FMP_OPEN=arrowcam[:area[:seconds]]</c>: the Arrow Camera Editor on <c>FMP_LEVEL</c>, optionally with
 /// that area (1-based) selected and the playhead at that time.</item>
+/// <item><c>FMP_OPEN=vslice</c>: export <c>FMP_LEVEL</c> to a V-Slice mod.</item>
 /// <item><c>FMP_SHOT=path.png</c> (+ <c>FMP_SHOT_DELAY</c> seconds, default 4): save the window to a
 /// PNG and quit.</item>
 /// </list>
@@ -109,6 +110,9 @@ public partial class Game1
                         ace.DevSelect(area, at);
                     }
                 }
+                break;
+            case "vslice":
+                if (Environment.GetEnvironmentVariable("FMP_LEVEL") is { } vsLevel && File.Exists(vsLevel)) OpenVSliceExporter(vsLevel);
                 break;
             case "settings":
                 if (_settingsManager != null)

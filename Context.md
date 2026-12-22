@@ -191,7 +191,13 @@ Notes:
 │   ├── Program.cs               entry point + crash handling (updater is NOT
 │   │                            run here any more; see §16)
 │   ├── DefaultMods.cs           ships/installs the default mods (§14.1)
-│   ├── NoteStyleImporter.Edit.cs  EDIT / DELETE of installed arrow skins
+│   ├── NoteStyleImporter.cs     imports / creates arrow skins (.zip / .rar, folder, creator slots) (§14)
+│   ├── NoteStyleImporter.Edit.cs  EDIT / DELETE of installed arrow skins (§14)
+│   ├── NoteSplashImporter.cs / CountdownImporter.cs / FontImporter.cs  same for splashes, countdown packs, fonts
+│   ├── VSliceExporter.cs        FnmmLevel → V-Slice (Polymod) mod .zip (§11)
+│   ├── FontRenderer.cs / UI/UiText.cs  TrueType text (FontStashSharp) and its SpriteFont-like drop-ins
+│   ├── DesktopMemoryBudget.cs   desktop VRAM / RAM query → atlas and texture budgets
+│   ├── GameModeHelper.cs        Windows Game Mode helper (recording software detection)
 │   ├── ModsStorage.cs           desktop mods folder location + move (fork, §13)
 │   ├── LevelFiles.cs            shared level import / delete (fork, §10.1, §12.2)
 │   ├── Game1.Replay.cs          partial: replay recording / playback / online exchange (§12.4)
@@ -340,6 +346,7 @@ Notes:
 │   │   │   ├── LevelSelector.cs level picker + "new chart" creator (BPM, .ogg); also the Arrow
 │   │   │   │                    Camera Editor's picker (own title, no create button)
 │   │   │   └── UndoManager.cs
+│   │   ├── VSliceExportScreen.cs  TOOLS: level → V-Slice mod .zip, progress screen (§11)
 │   │   └── Common/              BackupManager, FileValidator
 │   ├── Platforms/Android/       MainActivity, CrashDialog, ModsDocumentProvider, LevelShareProvider, AndroidMemoryBudget
 │   ├── Content/                 DefaultFont.spritefont, MilkyNice.otf
@@ -2274,6 +2281,7 @@ strip is drawn on the main page only.
 | Tool | `EditorType` | Opens |
 |---|---|---|
 | Arrow Camera Editor | `ArrowCam` | `LevelSelector(title:, allowCreate: false)` → `ArrowCamEditor` (`Editors/ArrowCam/`; blocked on phones like the Chart Editor) |
+| V-Slice Mod Exporter | `VSliceExport` | `LevelSelector` → `VSliceExportScreen` (also allowed on phones) |
 
 The other `EditorType` values (Stage, Alphabet, Sprite, Event, Week,
 Dialogue) remain in the enum as upcoming tools.
@@ -2441,6 +2449,50 @@ CameraSet events; no return events. This editor builds all of it from **areas**.
   original level (HEART), regenerate after strip == first generation, renumbering of a camera added
   after the generated ones, generated camera referenced by the user kept, edited pack kept; a real save
   of a HEART copy reloaded with `FnmmLoader` + `EventProcessor`; screenshots via `FMP_OPEN=arrowcam`.
+
+### V-Slice Mod Exporter (`VSliceExporter.cs`, `Editors/VSliceExportScreen.cs`; reviewed against the V-Slice source 2026-12-21)
+
+- `VSliceExportScreen` loads the picked level with `FnmmLoader` on a background task and calls
+  `ExportZipToFile(level, path, fallbackTitle, onProgress, cancel)`: writes `<path>.part` straight to disk (seekable
+  stream) and moves it over the old export at the end; ESC cancels it. Output:
+  `<parent of mods>/vslice_exports/{slug}_vslice.zip` (`GetModFileName`); desktop then reveals the file. The level is
+  only read. Texts in Spanish. `ExportZip` / `ExportZipAsync` (byte[]) are for the web version.
+  Dev harness: `FMP_OPEN=vslice` + `FMP_LEVEL`.
+- **`FunkyMakerPlayer.BlazorWeb/VSliceExporter.cs` is a copy of this file** (not in git): copy it again after every
+  change. So the exporter can only use what the web project has (NVorbis yes, `OggLoader` / `AudioDecoder` no).
+- **Zip rules (Polymod `SysZipFileSystem` / `ZipParser`)**: files at the ROOT of the zip, no slug folder.
+  `mods/X.zip` is read as the folder `mods/X/`, and with a folder inside the mod is not found (that was the format
+  from 2026-12-18 to 2026-12-21; those zips only work extracted, so export them again). File name and entries in ASCII. No data
+  descriptors. The user drops the .zip in V-Slice's `mods/` without extracting; to extract it, use a folder of its own.
+- **Contents** (`{slug}` = `GetSongSlug(title)`: `ToSlug`, a stable `fmm-<hash>` for titles without Latin letters, and
+  `-fmm` added when it equals a base game id, which would replace that song): `_polymod_meta.json`, `_polymod_icon.png`,
+  `songs/{slug}/Inst.ogg`, `data/songs/{slug}/` metadata + chart, `data/levels`, `data/stages`, `data/characters`,
+  `images/`, special notes as `scripts/notekinds/*.hxc` + `data/notestyles`, `scripts/events/FmmEvent.hxc`, and
+  `scripts/stages/{slug}.hxc` (`BuildFmmStageScript`), which carries what V-Slice has no native form for.
+- **Audio** (`PrepareSongOgg`): V-Slice needs Vorbis as the first Ogg stream. 23 of 207 real levels have another one
+  first (a cover as Theora video): only the Vorbis pages are copied, no re-encoding. No music, MP3 or Opus = clear error.
+- `previewStart` / `previewEnd` go inside `playData` as a fraction 0..1 of the song, not ms.
+- Coordinates: 1920x1080 to 1280x720 (`WorldToVSlice` = 2/3). The first non-fixed object of strumline 0 / 1 / 2 **whose
+  sprite has animations** becomes bf / dad / gf (visible ones first); fixed objects are stage sprites that undo the zoom
+  each frame. `ObjectSpriteSet` and `BarIconChange` export every sprite they mention; swap sprites are preloaded (max. 8 pages).
+- **One timeline**: events, CPU note packs, player note packs and the auto-camera are translated in ONE stable pass by
+  time that shares transforms, sprites and camera. A player pack is translated once, with the state of the first note
+  that uses it, and the state moves on as if the note had been hit.
+- **Camera** (`CamSim`, a copy of what `EventProcessor` / `CameraState` do; **change both together**): starts on cams[1];
+  auto-camera on with 2+ cameras until the first CameraSet, 0.5 s cooldown; no `transitionTime` = instant; `default` =
+  expo Out over the real duration (steps are floats with no maximum); CameraSet resets the zoom unless a CameraZoom is
+  still moving; CameraZoom is relative to the camera's scale; same world limits. The auto-camera (rate 4.5/s) is exactly
+  expo Out over 1.54 s. Two camera events of a kind at the same instant: only the last is written.
+- **Characters** (`PlaceChar`): V-Slice has one scale per character and no flipY. Stretched, flipped or tiny ones get
+  `sMulX/sMulY/flipX/flipY` from the script (`move` / `swapChar`). flipX is relative to the exported direction. Extra
+  characters are filed as `fmm:<name>` in `Stage.characters`, so two with the same sprite do not clash.
+- `applyStartState()` (countdown and retry) applies the instant events of time 0 and places the camera, so the countdown
+  does not show the wrong scene. Hazard notes: `lowPriority`, and V-Slice's botplay (which hits everything) dodges them.
+- Checked 2026-12-21: 15 real levels exported and validated (JSON, assets, order, audio); Liice, Heart, remtalago, Its a
+  me and Overhead erect run in V-Slice 0.8.4 with botplay, some with a restart. Not checked: a whole song by hand,
+  V-Slice on mobile, 0.8.5 or later (only the source was read).
+- Memory: `.FML` pages go through an LRU of 4 decoded pages (`FmlPageCache`); frames are trimmed losslessly
+  and packed over several atlas pages when needed.
 
 ### Character Editor (`Editors/Character/`, 2026-11-25, UI polish 2026-11-26)
 
@@ -3434,7 +3486,7 @@ Supported layouts (both PNG + XML atlas):
       `ArrowsMenu.ActiveStyleChanged` makes `Game1` reload and save it even when leaving with BACK.
   - **In-menu skin creator (2026-11-28, `NoteStyle.cs`, `NoteRenderer.cs`, `NoteStyleImporter.cs`, `ArrowsMenu.cs`, `PlatformPaths.cs`):**
     The scrollable `SKINS` column has a `+ ADD ARROWS (FMM / XML)` button (and `I` key)
-    opening a 2-pane, 2-tab creator screen inside `ArrowsMenu` (top bar: Skin Name via
+    opening a 2-pane, 3-tab creator screen (Atlas XML, FMM, osu!mania) inside `ArrowsMenu` (top bar: Skin Name via
     `UI/TextEntry`, `.ZIP / .RAR`, and `FOLDER` quick import; left pane has two sub-tabs:
     **`FILES`** for compact `2×2` / `2×3` slots + multi-SFX and **`PROPERTIES`** for sizes,
     opacities, shadow/colorize/FPS, plus a 7-target RGB color tuner covering `noteColors`

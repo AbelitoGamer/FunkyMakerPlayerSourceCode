@@ -1,7 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
-using System.Linq;
+using System.Threading;
 using System.Threading.Tasks;
 using FunkyMakerPlayer.UI;
 using Microsoft.Xna.Framework;
@@ -29,6 +29,8 @@ public sealed class VSliceExportScreen : IEditor
     private volatile bool _done;
     private volatile string? _error;
     private volatile string? _outputPath;
+
+    private readonly CancellationTokenSource _cancel = new();
 
     private float _time;
     private float _burstTimer;
@@ -80,34 +82,27 @@ public sealed class VSliceExportScreen : IEditor
                     _step = string.IsNullOrEmpty(msg) ? "Cargando sprites y chart..." : msg;
                 }, chartOnly: false);
 
-                byte[] zipBytes = VSliceExporter.ExportZip(level, _levelName, (p, msg) =>
-                {
-                    _progress = 0.28f + Math.Clamp(p, 0f, 1f) * 0.68f;
-                    _step = msg;
-                });
-
-                _progress = 0.98f;
-                _step = "Guardando .zip...";
-
                 string modsDir = PlatformPaths.GetModsBasePath();
                 string parentDir = Path.GetDirectoryName(modsDir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)) ?? modsDir;
                 string outDir = Path.Combine(parentDir, "vslice_exports");
                 Directory.CreateDirectory(outDir);
-                string rawName = !string.IsNullOrWhiteSpace(level.LevelName) ? level.LevelName : _levelName;
-                string safeName = string.Concat(rawName.Where(c => char.IsLetterOrDigit(c) || c == '_' || c == '-'));
-                if (string.IsNullOrEmpty(safeName)) safeName = "fmm_song";
-                string outPath = Path.Combine(outDir, $"{safeName}_vslice.zip");
-                File.WriteAllBytes(outPath, zipBytes);
+                string outPath = Path.Combine(outDir, VSliceExporter.GetModFileName(level, _levelName));
+                VSliceExporter.ExportZipToFile(level, outPath, _levelName, (p, msg) =>
+                {
+                    _progress = 0.28f + Math.Clamp(p, 0f, 1f) * 0.71f;
+                    _step = msg;
+                }, _cancel.Token);
 
                 _outputPath = outPath;
                 _progress = 1f;
-                _step = "Listo! Mod V-Slice exportado.";
+                _step = "¡Listo! Copia el .zip a mods/ sin descomprimir";
                 _done = true;
 
 #if !ANDROID
                 PlatformShare.Reveal(outPath);
 #endif
             }
+            catch (OperationCanceledException) { } // ESC: the screen is already gone
             catch (Exception ex)
             {
                 _error = ex.Message;
@@ -176,7 +171,10 @@ public sealed class VSliceExportScreen : IEditor
             bool click = mouse.LeftButton == ButtonState.Pressed;
 
             if (esc || (_done && (enter || click)))
+            {
+                _cancel.Cancel();
                 BackPressed = true;
+            }
         }
 
         _prevKb = kb;
@@ -240,8 +238,17 @@ public sealed class VSliceExportScreen : IEditor
 
         int stepFont = UiScale.FontPx(15, s);
         string stepText = _error != null ? $"Error: {_error}" : $"{_step} ({p * 100f:0}%)";
-        var ss = Measure(stepText, stepFont);
-        DrawStr(sb, stepText, new Vector2(cx + (cardW - ss.X) / 2f, barY + barH + UiScale.Px(12, s)), Color.White * 0.85f, stepFont);
+        float stepY = barY + barH + UiScale.Px(12, s);
+        string line = "";
+        foreach (var word in (stepText + " \n").Split(' '))
+        {
+            string longer = line.Length == 0 ? word : line + " " + word;
+            if (word != "\n" && (line.Length == 0 || Measure(longer, stepFont).X <= cardW - UiScale.Px(40, s))) { line = longer; continue; }
+            var ls = Measure(line, stepFont);
+            DrawStr(sb, line, new Vector2(cx + (cardW - ls.X) / 2f, stepY), Color.White * 0.85f, stepFont);
+            stepY += UiScale.Px(18, s);
+            line = word;
+        }
 
         string hint = _done
             ? (_outputPath != null ? $"Guardado en vslice_exports/{Path.GetFileName(_outputPath)}   |   ENTER / Click para volver" : "ENTER / Click para volver")
@@ -251,8 +258,19 @@ public sealed class VSliceExportScreen : IEditor
         DrawStr(sb, hint, new Vector2(cx + (cardW - hs.X) / 2f, cy + cardH - UiScale.Px(34, s)), Color.White * 0.55f, hintFont);
     }
 
+    /// <summary>The game font has no accented letters: "música" was drawn as "m sica".</summary>
+    private static string Plain(string text)
+    {
+        const string from = "áéíóúüñÁÉÍÓÚÜÑ", to = "aeiouunAEIOUUN";
+        var chars = text.Replace("¡", "").Replace("¿", "").ToCharArray();
+        for (int i = 0; i < chars.Length; i++)
+            if (from.IndexOf(chars[i]) is >= 0 and var k) chars[i] = to[k];
+        return new string(chars);
+    }
+
     private Vector2 Measure(string text, int px)
     {
+        text = Plain(text);
         if (_fontRenderer != null) return _fontRenderer.MeasureString(text, px);
         if (_font != null) return _font.MeasureString(text) * (px / 20f);
         return new Vector2(text.Length * px * 0.5f, px);
@@ -260,6 +278,7 @@ public sealed class VSliceExportScreen : IEditor
 
     private void DrawStr(SpriteBatch sb, string text, Vector2 pos, Color col, int px)
     {
+        text = Plain(text);
         if (_fontRenderer != null) _fontRenderer.DrawString(sb, text, pos, col, px);
         else if (_font != null) sb.DrawString(_font, text, pos, col, 0f, Vector2.Zero, px / 20f, SpriteEffects.None, 0f);
     }
