@@ -1,6 +1,7 @@
 #if !ANDROID
 using System;
 using System.IO;
+using System.Linq;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 
@@ -20,6 +21,9 @@ namespace FunkyMakerPlayer;
 /// <item><c>FMP_OPEN=vslice</c>: export <c>FMP_LEVEL</c> to a V-Slice mod.</item>
 /// <item><c>FMP_SHOT=path.png</c> (+ <c>FMP_SHOT_DELAY</c> seconds, default 4): save the window to a
 /// PNG and quit.</item>
+/// <item><c>FMP_SHOT_AT=2,4.1,6</c> (with <c>FMP_SHOT</c>): instead of the delay, one shot each time the song
+/// reaches those seconds, saved as <c>path_2.png</c>, <c>path_4.1.png</c>…; quits after the last. The game
+/// does not auto-pause without window focus then.</item>
 /// </list>
 /// </summary>
 public partial class Game1
@@ -173,16 +177,40 @@ public partial class Game1
         }
     }
 
+    /// <summary>FMP_SHOT_AT: the song keeps running without window focus (no auto-pause), so shots can be timed.</summary>
+    private static readonly bool DevKeepRunning = Environment.GetEnvironmentVariable("FMP_SHOT_AT") != null;
+    private float[]? _devShotAt;
+    private int _devShotAtNext;
+
     /// <summary>After each Draw: saves the screenshot and quits once the delay has passed.</summary>
     private void DevShotAfterDraw()
     {
         if (DevShotPath == null || _devShotDone) return;
+        if (Environment.GetEnvironmentVariable("FMP_SHOT_AT") is { } at)
+        {
+            _devShotAt ??= at.Split(',').Select(v => float.TryParse(v, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out float f) ? f : float.NaN)
+                .Where(f => !float.IsNaN(f)).OrderBy(f => f).ToArray();
+            if (_devShotAtNext >= _devShotAt.Length || !_started || _level == null || _songTime < _devShotAt[_devShotAtNext]) return;
+            string t = _devShotAt[_devShotAtNext++].ToString(System.Globalization.CultureInfo.InvariantCulture);
+            string full = Path.GetFullPath(DevShotPath);
+            DevSaveShot(Path.Combine(Path.GetDirectoryName(full)!, $"{Path.GetFileNameWithoutExtension(full)}_{t}.png"));
+            Console.WriteLine($"[DevShot] song time {_songTime:F2}");
+            if (_devShotAtNext >= _devShotAt.Length) { _devShotDone = true; Exit(); }
+            return;
+        }
         float delay = 4f;
         if (Environment.GetEnvironmentVariable("FMP_SHOT_DELAY") is { } d &&
             float.TryParse(d, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out float dd))
             delay = dd;
         if (_devTime < delay) return;
         _devShotDone = true;
+        DevSaveShot(DevShotPath);
+        Exit();
+    }
+
+    private void DevSaveShot(string path)
+    {
         try
         {
             int w = GraphicsDevice.PresentationParameters.BackBufferWidth;
@@ -192,16 +220,15 @@ public partial class Game1
             for (int i = 0; i < data.Length; i++) data[i].A = 255;
             using var tex = new Texture2D(GraphicsDevice, w, h);
             tex.SetData(data);
-            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(DevShotPath))!);
-            using var fs = File.Create(DevShotPath);
+            Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(path))!);
+            using var fs = File.Create(path);
             tex.SaveAsPng(fs, w, h);
-            Console.WriteLine($"[DevShot] Saved {DevShotPath} ({w}x{h})");
+            Console.WriteLine($"[DevShot] Saved {path} ({w}x{h})");
         }
         catch (Exception ex)
         {
             Console.WriteLine($"[DevShot] Failed: {ex.Message}");
         }
-        Exit();
     }
 }
 #endif

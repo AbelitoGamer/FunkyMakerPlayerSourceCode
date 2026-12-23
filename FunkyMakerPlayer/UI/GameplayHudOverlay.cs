@@ -128,14 +128,20 @@ public static class GameplayHudOverlay
             return;
         }
 
-        // The health bar and stats always show: FMM has no way to hide only them (the GUI event
-        // hides the whole HUD, above). A level with a fixed "barra" object used to be taken as
+        // The health bar and stats show unless a GUI event hides them (old format: the whole HUD,
+        // above; current format: "Barra de vida visible", below). A level with a fixed "barra" object used to be taken as
         // having its own health bar, which hid it in HEART (whose "barra" is a song progress bar).
 
         // Fork: online matches use the normal health bar too (it shows the score difference there,
         // see Game1.Online.cs); the old VS HUD with two bars is gone.
+        // FMM GUI event "Barra de vida visible": fades the bar, its icons and the score line (not in
+        // online matches / soft HUD events, like the old hide-everything event above)
+        float barAlpha = events == null || isMultiplayerMatch || softHudEvents ? 1f : events.HealthBar.Value;
         if (healthBar != null)
+        {
+            healthBar.Alpha = barAlpha;
             healthBar.Draw(sh, NoteRenderer.Downscroll);
+        }
 
         if (font == null || noteRenderers.Count == 0 || level == null) return;
 
@@ -145,7 +151,9 @@ public static class GameplayHudOverlay
         var playerStats = CalculateStats(playerRenderer);
 
         {
-            DrawSingleplayerStats(spriteBatch, font, hudSettings, playerStats);
+            _textAlpha = barAlpha;
+            if (barAlpha > 0.001f) DrawSingleplayerStats(spriteBatch, font, hudSettings, playerStats);
+            _textAlpha = 1f;
 
             if (timerBar != null)
             {
@@ -570,6 +578,9 @@ public static class GameplayHudOverlay
 #endif
     }
 
+    /// <summary>Extra opacity for <see cref="DrawShadowedText"/> (the score line follows the health bar).</summary>
+    private static float _textAlpha = 1f;
+
     private static void DrawShadowedText(
         SpriteBatch spriteBatch,
         SpriteFont font,
@@ -580,8 +591,9 @@ public static class GameplayHudOverlay
         float shadowOffset = 2f,
         float shadowAlpha = 1f)
     {
+        if (_textAlpha < 1f) color = new Color(color.R, color.G, color.B, (byte)(color.A * _textAlpha));
         spriteBatch.DrawUiString(font, text,
-            pos + new Vector2(shadowOffset, shadowOffset), Color.Black * (0.7f * shadowAlpha),
+            pos + new Vector2(shadowOffset, shadowOffset), Color.Black * (0.7f * shadowAlpha * _textAlpha),
             0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
         spriteBatch.DrawUiString(font, text,
             pos, color,

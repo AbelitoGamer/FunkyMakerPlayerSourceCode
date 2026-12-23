@@ -131,6 +131,26 @@ public class SceneObject
     /// simulating that the object lives inside that camera's space.
     /// </summary>
     [JsonPropertyName("camera")]    public int    Camera    { get; set; } = -1;
+    /// <summary>
+    /// FMM scene editor → APARIENCIA → "SOBRE EL HUD": the object is drawn above the HUD and the
+    /// notes instead of in its scene slot. Null = the level predates the property (kept out of saves).
+    /// </summary>
+    [JsonPropertyName("aboveHUD")]      public bool? AboveHud    { get; set; }
+    /// <summary>
+    /// FMM scene editor → LÓGICA → "INTERCAMBIAR IZQ/DER": the left and right sing poses are swapped
+    /// (for characters flipped horizontally). Null = the level predates the property.
+    /// </summary>
+    [JsonPropertyName("swap_poses_lr")] public bool? SwapPosesLR { get; set; }
+
+    /// <summary>
+    /// Sing animation index for a note lane (0 = left … 3 = right → anims 1-4), clamped to the
+    /// animations the sprite has, with left/right swapped when <see cref="SwapPosesLR"/> is set.
+    /// </summary>
+    public int SingAnimFor(int lane, int animCount)
+    {
+        if (SwapPosesLR == true) lane = lane switch { 0 => 3, 3 => 0, _ => lane };
+        return System.Math.Clamp(lane + 1, 1, System.Math.Max(1, animCount - 1));
+    }
 
     /// <summary>Current transform index being displayed (for multi-position objects).</summary>
     [System.Text.Json.Serialization.JsonIgnore]
@@ -194,6 +214,8 @@ public class SceneObject
             StrumLine = StrumLine,
             Anim      = Anim,
             Camera    = Camera,
+            AboveHud  = AboveHud,
+            SwapPosesLR = SwapPosesLR,
         };
     }
 
@@ -344,23 +366,33 @@ public class EventActionProps
     // GUI visible flag — some levels use {"visible": true/false} directly
     [JsonPropertyName("visible")]  public System.Text.Json.JsonElement? VisibleRaw { get; set; }
 
+    // GUI, current FMM format ("Opciones de Interfaz"): each HUD part on its own, faded over
+    // transitionTime / transitionTimeUnit with easingType. J = jugador (player), E = enemigo (enemy).
+    [JsonPropertyName("playerArrows")] public System.Text.Json.JsonElement? PlayerArrowsRaw { get; set; }
+    [JsonPropertyName("enemyArrows")]  public System.Text.Json.JsonElement? EnemyArrowsRaw  { get; set; }
+    [JsonPropertyName("healthBar")]    public System.Text.Json.JsonElement? HealthBarRaw    { get; set; }
+
+    [System.Text.Json.Serialization.JsonIgnore] public bool? PlayerArrows => AsBool(PlayerArrowsRaw);
+    [System.Text.Json.Serialization.JsonIgnore] public bool? EnemyArrows  => AsBool(EnemyArrowsRaw);
+    [System.Text.Json.Serialization.JsonIgnore] public bool? HealthBar    => AsBool(HealthBarRaw);
+
     /// <summary>Interprets the GUI "visible" field as bool.</summary>
     [System.Text.Json.Serialization.JsonIgnore]
-    public bool? VisibleBool
+    public bool? VisibleBool => AsBool(VisibleRaw);
+
+    /// <summary>A JSON bool, number (0 = false) or "true"/"yes"/"1" string as bool; null if absent.</summary>
+    private static bool? AsBool(System.Text.Json.JsonElement? raw)
     {
-        get
+        if (raw == null) return null;
+        var v = raw.Value;
+        return v.ValueKind switch
         {
-            if (VisibleRaw == null) return null;
-            var v = VisibleRaw.Value;
-            return v.ValueKind switch
-            {
-                System.Text.Json.JsonValueKind.True   => true,
-                System.Text.Json.JsonValueKind.False  => false,
-                System.Text.Json.JsonValueKind.Number => v.GetDouble() != 0.0,
-                System.Text.Json.JsonValueKind.String => v.GetString()?.ToLower() is "true" or "yes" or "1",
-                _ => null,
-            };
-        }
+            System.Text.Json.JsonValueKind.True   => true,
+            System.Text.Json.JsonValueKind.False  => false,
+            System.Text.Json.JsonValueKind.Number => v.GetDouble() != 0.0,
+            System.Text.Json.JsonValueKind.String => v.GetString()?.ToLower() is "true" or "yes" or "1",
+            _ => null,
+        };
     }
 }
 

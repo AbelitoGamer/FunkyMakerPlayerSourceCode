@@ -1903,13 +1903,12 @@ namespace FunkyMakerPlayer.Editors.Chart
         {
             if (_previewLevel == null) return;
             var objs = _previewLevel.Scene.Objects;
-            int targetAnim = lane + 1;
             for (int j = 0; j < objs.Count && j < _previewAnimators.Length; j++)
             {
                 if ((int)objs[j].StrumLine != sl) continue;
                 var anim = _previewAnimators[j];
                 if (anim == null || anim.IsSetByEvent) continue;
-                if (anim.CurrentAnimIndex == targetAnim)
+                if (anim.CurrentAnimIndex == objs[j].SingAnimFor(lane, anim.AnimCount))
                     anim.HoldUntil = Math.Max(anim.HoldUntil, holdEnd);
                 else
                     FnmmSceneRenderer.TriggerCharacterSing(_previewLevel, _previewAnimators, sl, lane, songTime, holdEnd);

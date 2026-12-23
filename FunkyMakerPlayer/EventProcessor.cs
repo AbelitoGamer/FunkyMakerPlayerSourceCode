@@ -480,6 +480,45 @@ public class EventProcessor
     /// </summary>
     public bool HudVisible { get; private set; } = true;
 
+    /// <summary>
+    /// One HUD part of the current FMM GUI event ("Opciones de Interfaz"): its opacity 0..1, faded
+    /// from the value it had to the new one over the event's transition, timed on the song clock
+    /// (so a seek lands on the right value).
+    /// </summary>
+    public sealed class GuiFade
+    {
+        private float _from = 1f, _to = 1f, _start, _duration;
+        private Func<float, float> _ease = t => t;
+        public float Value { get; private set; } = 1f;
+
+        public void Set(bool visible, float startTime, float duration, Func<float, float> ease)
+        {
+            _from = Value;
+            _to = visible ? 1f : 0f;
+            _start = startTime;
+            _duration = duration;
+            _ease = ease;
+            if (duration <= 0f) Value = _to;
+        }
+
+        public void Update(float songTime)
+        {
+            if (_duration <= 0f) { Value = _to; return; }
+            float t = Math.Clamp((songTime - _start) / _duration, 0f, 1f);
+            Value = MathHelper.Lerp(_from, _to, _ease(t));
+            if (t >= 1f) _duration = 0f;
+        }
+
+        public void Reset() { _from = _to = Value = 1f; _duration = 0f; }
+    }
+
+    /// <summary>GUI event "Flechas visibles J": the player's strumline (chart 0).</summary>
+    public GuiFade PlayerArrows { get; } = new();
+    /// <summary>GUI event "Flechas visibles E": the enemy's strumline (chart 1; extra strumlines follow it).</summary>
+    public GuiFade EnemyArrows { get; } = new();
+    /// <summary>GUI event "Barra de vida visible": health bar, icons and score line.</summary>
+    public GuiFade HealthBar { get; } = new();
+
     /// <summary>Fired when BarIconChange event occurs. Args: (target 0=opp/1=player, spriteName)</summary>
     public Action<int, string>? OnBarIconChange;
     /// <summary>Fired when PlayerHealth event occurs. Args: (delta -1..1, minHealth 0..1)</summary>
@@ -887,6 +926,10 @@ public class EventProcessor
             ActiveFlashes[i].Elapsed += dt;
             if (ActiveFlashes[i].Done) ActiveFlashes.RemoveAt(i);
         }
+
+        PlayerArrows.Update(songTime);
+        EnemyArrows.Update(songTime);
+        HealthBar.Update(songTime);
     }
 
     /// <summary>
@@ -963,6 +1006,9 @@ public class EventProcessor
 
         // Reset HUD visibility to default
         HudVisible = true;
+        PlayerArrows.Reset();
+        EnemyArrows.Reset();
+        HealthBar.Reset();
 
         // Clear active flashes
         ActiveFlashes.Clear();
@@ -1852,12 +1898,30 @@ public class EventProcessor
                 }
 
                 case "GUI":
-                    // GUI events control HUD visibility (health bar, score, etc.)
+                {
+                    var p = action.Props;
+                    if (p.PlayerArrows != null || p.EnemyArrows != null || p.HealthBar != null)
+                    {
+                        // Current FMM format: each part on its own, with a transition
+                        float dur = p.TransitionTime ?? 0f;
+                        if ((p.TransitionTimeUnit ?? "seconds") != "seconds" && _level.Data != null)
+                            dur = BeatsToSeconds(dur, _level.Data.EffectiveBpm);
+                        var ease = GetEaseFunction(p.EasingType ?? "linear");
+                        if (p.PlayerArrows is bool pa) PlayerArrows.Set(pa, eventTime, dur, ease);
+                        if (p.EnemyArrows  is bool ea) EnemyArrows.Set(ea, eventTime, dur, ease);
+                        if (p.HealthBar    is bool hb) HealthBar.Set(hb, eventTime, dur, ease);
+                        PlayerArrows.Update(_currentSongTime);
+                        EnemyArrows.Update(_currentSongTime);
+                        HealthBar.Update(_currentSongTime);
+                        break;
+                    }
+                    // Older format: one flag hides the whole HUD.
                     // Supports both {"visible": bool} and {"value": bool} prop formats.
-                    HudVisible = action.Props.VisibleBool
-                              ?? action.Props.Value
+                    HudVisible = p.VisibleBool
+                              ?? p.Value
                               ?? true;
                     break;
+                }
             }
         }
     }

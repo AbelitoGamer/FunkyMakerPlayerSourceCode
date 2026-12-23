@@ -1752,8 +1752,12 @@ public static class FnmmSceneRenderer
         bool includeFixedOverlays = true,
         Matrix? outputTransform = null,
         Func<int, bool>? hasLayerBelow = null,
-        Action<int>? drawLayerBelow = null)
+        Action<int>? drawLayerBelow = null,
+        bool? aboveHudPass = null)
     {
+        // aboveHudPass (FMM "SOBRE EL HUD", SceneObject.AboveHud): null = every object in scene order,
+        // false = the scene pass (skips above-HUD objects), true = only the above-HUD objects, which the
+        // caller draws after the HUD and the notes.
         // hasLayerBelow / drawLayerBelow (fork): something drawn right below object i (above i-1),
         // e.g. the stage strumlines. drawLayerBelow runs with no batch open and opens its own.
         // outputTransform (fork): logical → physical render-target scale, applied after every
@@ -1779,12 +1783,14 @@ public static class FnmmSceneRenderer
             var anim = i < animators.Length ? animators[i] : null;
             if (anim == null) continue;
 
-            if (drawLayerBelow != null && hasLayerBelow != null && hasLayerBelow(i))
+            if (aboveHudPass != true && drawLayerBelow != null && hasLayerBelow != null && hasLayerBelow(i))
             {
                 if (currentMode >= 0) sb.End();
                 currentMode = -1;
                 drawLayerBelow(i);
             }
+
+            if (aboveHudPass.HasValue && (obj.AboveHud == true) != aboveHudPass.Value) continue;
 
             bool wantBilinear = anim.CurrentBilinear;
             int wantMode;
@@ -1981,6 +1987,8 @@ public static class FnmmSceneRenderer
                 Color = obj.Color == null ? null : new RgbColor { R = obj.Color.R, G = obj.Color.G, B = obj.Color.B },
                 Opacity = obj.Opacity,
                 Anim = obj.Anim,
+                AboveHud = obj.AboveHud,
+                SwapPosesLR = obj.SwapPosesLR,
             };
 
             if (obj.Transform != null)
@@ -2195,7 +2203,7 @@ public static class FnmmSceneRenderer
             if (anim == null) continue;
             if (anim.IsSetByEvent) continue;
 
-            int singAnim = Math.Clamp(lane + 1, 1, Math.Max(1, anim.AnimCount - 1));
+            int singAnim = objs[j].SingAnimFor(lane, anim.AnimCount);
             anim.SetAnimation(singAnim, setByEvent: false);
             if (holdEnd > songTime)
                 anim.HoldUntil = holdEnd;

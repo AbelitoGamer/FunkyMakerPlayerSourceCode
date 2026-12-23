@@ -716,7 +716,8 @@ public partial class Game1
                     // singAnim: lane+1 maps to the sing animation (1=left,2=down,3=up,4=right)
                     // Clamp to available animations — if character has fewer anims, use the last one
                     // Minimum 1 so we never send it to idle (anim 0) on a note hit
-                    int singAnim = Math.Clamp(lane + 1, 1, Math.Max(1, anim.AnimCount - 1));
+                    // (FMM "INTERCAMBIAR IZQ/DER" swaps the left and right poses, SingAnimFor)
+                    int singAnim = objs[j].SingAnimFor(lane, anim.AnimCount);
                     anim.SetAnimation(singAnim, setByEvent: false);
                     
                     if (holdEnd > 0f)
@@ -790,7 +791,7 @@ public partial class Game1
                         // animation (that slot is empty or used for something else). Play the
                         // note's sing animation instead, tinted dark purple.
                         int lane = _noteRenderers[myStrumlineIndex].LastMissLane;
-                        int singAnim = Math.Clamp(lane + 1, 1, Math.Max(1, anim.AnimCount - 1));
+                        int singAnim = objs[j].SingAnimFor(lane, anim.AnimCount);
                         anim.SetAnimation(singAnim, setByEvent: false);
                         anim.SetMissTint(NonPlayerMissTint);
                         continue;

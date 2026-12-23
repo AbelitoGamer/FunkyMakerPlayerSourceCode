@@ -920,7 +920,9 @@ change: dots in folder names are kept).
         { "position": {"x":0,"y":0}, "scale": {"x":1,"y":1}, "scrollFactor": {"x":1,"y":1} }
       ],
       "color": { "r":255, "g":255, "b":255 },
-      "opacity": 1.0
+      "opacity": 1.0,
+      "aboveHUD": false,       // FMM 2026-12 "SOBRE EL HUD": drawn above the HUD and the notes
+      "swap_poses_lr": false   // FMM 2026-12 "INTERCAMBIAR IZQ/DER": left/right sing poses swapped
     }
   ],
   "cameras": [
@@ -1711,6 +1713,22 @@ Action packs can be fired from note props. `PlayerHealth` supports operations
 (`add`, `set`, etc.) with `minHealth`; `GUI` toggles HUD visibility via
 `visible`/`value`; `ObjectChartChange` reassigns an object's strumline at
 runtime; camera/tween events drive transforms.
+
+**GUI event, current FMM format** ("Opciones de Interfaz", seen 2026-12-22 in Overhead Erect):
+`{"playerArrows":bool, "enemyArrows":bool, "healthBar":bool, "transitionTime", "transitionTimeUnit",
+"easingType"}`. Each part fades on its own (`EventProcessor.PlayerArrows / EnemyArrows / HealthBar`,
+`GuiFade`, timed on the song clock so seeks land right). `Game1.GuiArrowsAlpha(i)`: "J" fades the
+strumline showing chart 0, "E" the others (extras and stage strumlines too); "healthBar" fades the
+health bar, its icons and the score line (`HealthBar.Alpha`, `GameplayHudOverlay`). The fork's timer
+bar, song name and judgements are not part of it. Soft HUD events (online, duel replays, enemy mode):
+strumlines only go down to 50 %, the bar stays. The old `visible`/`value` format still hides the whole HUD.
+
+**Scene object flags (FMM 2026-12):** `aboveHUD` objects are skipped in the scene pass and drawn by
+`Game1.DrawAboveHudObjects` after the HUD and the notes (`FnmmSceneRenderer.DrawSceneOrdered`'s
+`aboveHudPass`); screens without a HUD draw them right after the scene. `swap_poses_lr` swaps the left
+and right sing poses of note hits (`SceneObject.SingAnimFor`, every sing call site); event animations
+are untouched. Both are nullable: saved only when the level had them. The V-Slice exporter maps the
+new GUI parts (instantly, no transition) but not these two flags.
 
 No level gets hardcoded behaviour: the fork removed `CorneredEventHandler` (2026-11-26), which
 ran only for the Cornered UUID `01kd72pw682p6mrj4wg388zgz5` and added timed effects copied from
@@ -4251,7 +4269,9 @@ CREATE, e.g. `FMP_OPEN=arrows:xmlpsychdemo`; the harness splits `FMP_OPEN` on `:
 in it; `arrows:skin=<name>[+edit][+props][+nearest][+name=<new>][+save][+delete][+deleteyes][+close]` selects an
 installed skin and runs those steps in order: **`save` / `deleteyes` change the real notestyles folder**, so use copies),
 `FMP_SHOT=out.png` + `FMP_SHOT_DELAY=4`
-(save the window as a PNG after that many seconds and quit). Example (Git Bash, from
+(save the window as a PNG after that many seconds and quit), or `FMP_SHOT_AT=2,4.1,6` with `FMP_SHOT`
+(one shot each time the song reaches those seconds, `out_2.png`…, then quit; the game does not
+auto-pause without focus then, so it works when launched from a terminal; use with `FMP_OPEN=play`). Example (Git Bash, from
 `FunkyMakerPlayer/bin/Debug/net10.0`):
 `FMP_WINDOW=1200x540 FMP_TOUCH_SIM=1.5 FMP_OPEN=settings:2 FMP_SHOT=shot.png ./FunkyMakerPlayer.exe`.
 Use it to check any menu change at phone proportions (and at 1280x720 without `FMP_TOUCH_SIM`).

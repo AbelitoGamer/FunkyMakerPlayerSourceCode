@@ -155,6 +155,9 @@ public partial class Game1 : Game
 
     private bool ComputeWindowActive()
     {
+#if !ANDROID
+        if (DevKeepRunning) return true; // dev harness FMP_SHOT_AT: never auto-pause without focus
+#endif
         if (!IsActive)
             return false;
 
@@ -412,6 +415,19 @@ public partial class Game1 : Game
     /// <summary>True when a chart GUI event currently hides the HUD (never in online matches).</summary>
     private bool EventHidesHud => _events?.HudVisible == false && !SoftHudEvents;
     private const float NOTES_FADE_SPEED = 4.0f;  // units/sec (reaches ~98% in ~1s)
+
+    /// <summary>
+    /// Opacity the current FMM GUI event ("Flechas visibles J / E") gives the strumline of renderer
+    /// <paramref name="i"/>: J for the one showing chart 0, E for the others. Soft HUD events (online,
+    /// duel replays, enemy mode) only go down to 50%, like the old hide-everything event.
+    /// </summary>
+    private float GuiArrowsAlpha(int i)
+    {
+        if (_events == null) return 1f;
+        int chart = _rendererCharStrumLine != null && i < _rendererCharStrumLine.Length ? _rendererCharStrumLine[i] : i;
+        float a = chart == 0 ? _events.PlayerArrows.Value : _events.EnemyArrows.Value;
+        return SoftHudEvents ? MathHelper.Lerp(0.5f, 1f, a) : a;
+    }
 
     // ── Loading screen ───────────────────────────────────────────────────────
     private LoadingScreen? _loadingScreen;
@@ -1067,6 +1083,9 @@ public partial class Game1 : Game
     protected override void OnDeactivated(object sender, EventArgs args)
     {
         base.OnDeactivated(sender, args);
+#if !ANDROID
+        if (DevKeepRunning) return; // dev harness FMP_SHOT_AT
+#endif
         _wasWindowActive = false;
 
         if (_activeEditor is Editors.Chart.ChartEditor ce)
@@ -3099,13 +3118,14 @@ public partial class Game1 : Game
             {
                 var hudCamMatrix = BuildCameraMatrix(sw, sh);
                 _lastCamMatrix = hudCamMatrix;
-                DrawSceneOrdered(sw, sh, hudCamMatrix, stageStrumlines: true);
+                DrawSceneOrdered(sw, sh, hudCamMatrix, stageStrumlines: true, aboveHudLater: true);
                 var noteSampler = _noteStyle?.UsePointSampling == true ? SamplerState.PointClamp : SamplerState.LinearClamp;
                 _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied, noteSampler,
                     null, null, null, RtScaleMatrix);
                 DrawLaneUnderlay();
                 DrawNotes();
                 _spriteBatch.End();
+                DrawAboveHudObjects(sw, sh, hudCamMatrix);
             }
 
             _spriteBatch.Begin(samplerState: RtTextSampler, transformMatrix: RtScaleMatrix);
@@ -3221,7 +3241,7 @@ public partial class Game1 : Game
         var camMatrix = BuildCameraMatrix(sw, sh);
         _lastCamMatrix = camMatrix;
         DrawOsuBackground(sw, sh); // osu! levels only (fork)
-        DrawSceneOrdered(sw, sh, camMatrix, stageStrumlines: true);
+        DrawSceneOrdered(sw, sh, camMatrix, stageStrumlines: true, aboveHudLater: true);
 
         // ── HUD: health bar, icons, stats (drawn before notes) ───────────────
         _spriteBatch.Begin(SpriteSortMode.Deferred, BlendState.NonPremultiplied, SamplerState.LinearClamp,
@@ -3248,12 +3268,13 @@ public partial class Game1 : Game
         if (HudSettings.Instance.MasterHudVisible &&
             NoteRenderer.ShowStrumlines &&
             !NoteRenderer.HidePlayerStrumline &&
-            _notesAlpha > 0.01f)
+            _notesAlpha * GuiArrowsAlpha(0) > 0.01f)
         {
             _particleNoteSplash?.Draw(_spriteBatch);
         }
         
         _spriteBatch.End();
+        DrawAboveHudObjects(sw, sh, camMatrix); // FMM "SOBRE EL HUD" objects: above the HUD and the notes
         DrawOsuOverlay(); // osu! storyboard Overlay layer, above the notes (fork)
 
         // Menus use PointClamp for crisp text rendering (FontStashSharp)
@@ -3769,7 +3790,9 @@ public partial class Game1 : Game
     /// </summary>
     /// <param name="stageStrumlines">Also draw the stage strumlines, each right below its character
     /// (positioned/faded first by <see cref="UpdateStageStrumlines"/>).</param>
-    private void DrawSceneOrdered(int sw, int sh, Matrix camMatrix, bool stageStrumlines = false)
+    /// <param name="aboveHudLater">The caller draws the HUD and then calls <see cref="DrawAboveHudObjects"/>
+    /// itself; otherwise the "SOBRE EL HUD" objects are drawn right after the scene (no HUD on that screen).</param>
+    private void DrawSceneOrdered(int sw, int sh, Matrix camMatrix, bool stageStrumlines = false, bool aboveHudLater = false)
     {
         if (_level == null) return;
 
@@ -3779,7 +3802,22 @@ public partial class Game1 : Game
             _spriteBatch, _level, _objAnimators, _events, _cameraManager,
             sw, sh, camMatrix, null, includeFixedOverlays: true, outputTransform: RtScaleMatrix,
             hasLayerBelow: withStage ? HasStageStrumlineBelow : null,
-            drawLayerBelow: withStage ? DrawStageStrumlinesBelow : null);
+            drawLayerBelow: withStage ? DrawStageStrumlinesBelow : null,
+            aboveHudPass: false);
+        if (!aboveHudLater) DrawAboveHudObjects(sw, sh, camMatrix);
+    }
+
+    /// <summary>
+    /// FMM "SOBRE EL HUD" (SceneObject.AboveHud): those objects are drawn above the health bar and the
+    /// notes, keeping their scene order among themselves. No batch may be open.
+    /// </summary>
+    private void DrawAboveHudObjects(int sw, int sh, Matrix camMatrix)
+    {
+        if (_level == null || !_level.Scene.Objects.Exists(o => o.AboveHud == true)) return;
+        FnmmSceneRenderer.DrawSceneOrdered(
+            _spriteBatch, _level, _objAnimators, _events, _cameraManager,
+            sw, sh, camMatrix, null, includeFixedOverlays: true, outputTransform: RtScaleMatrix,
+            aboveHudPass: true);
     }
 
     /// <summary>
@@ -3858,7 +3896,7 @@ public partial class Game1 : Game
     {
         if (_level == null || _noteRenderers.Count == 0 || NoteRenderer.LaneUnderlay <= 0f) return;
         // Same opacity DrawNotes gives the player strumline this frame
-        float alpha = NoteRenderer.HidePlayerStrumline && !_isMultiplayerMatch ? 0f : _notesAlpha;
+        float alpha = NoteRenderer.HidePlayerStrumline && !_isMultiplayerMatch ? 0f : _notesAlpha * GuiArrowsAlpha(0);
         _noteRenderers[0].DrawLaneUnderlay(_spriteBatch, alpha);
     }
 
@@ -3889,7 +3927,7 @@ public partial class Game1 : Game
             // Opponent strumline (1): use multiplayer ghost/visibility settings when in multiplayer
             else if (i == 1)
             {
-                _noteRenderers[i].Alpha = GetOpponentStrumlineAlpha();
+                _noteRenderers[i].Alpha = GetOpponentStrumlineAlpha() * GuiArrowsAlpha(i);
             }
             // Player strumline (0): respect HidePlayerStrumline setting in single-player
             else if (i == 0 && NoteRenderer.HidePlayerStrumline && !_isMultiplayerMatch)
@@ -3898,7 +3936,7 @@ public partial class Game1 : Game
             }
             else
             {
-                _noteRenderers[i].Alpha = _notesAlpha;
+                _noteRenderers[i].Alpha = _notesAlpha * GuiArrowsAlpha(i);
             }
             _noteRenderers[i].Draw(_spriteBatch, NoteTime, _font);
         }

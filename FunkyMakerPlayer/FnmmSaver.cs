@@ -229,6 +229,10 @@ public static class FnmmSaver
                 objData["anim"] = obj.Anim;
             }
 
+            // FMM "SOBRE EL HUD" / "INTERCAMBIAR IZQ/DER" (only when the level has them)
+            if (obj.AboveHud != null) objData["aboveHUD"] = obj.AboveHud;
+            if (obj.SwapPosesLR != null) objData["swap_poses_lr"] = obj.SwapPosesLR;
+
             AddExtra(objData, obj.Extra);
             serializedObjects.Add(objData);
         }

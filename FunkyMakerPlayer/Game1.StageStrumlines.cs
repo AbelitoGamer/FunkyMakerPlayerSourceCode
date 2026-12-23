@@ -121,7 +121,7 @@ public partial class Game1
         // Player's lane column (what the lane underlay covers), if the player strumline is shown
         var player = _noteRenderers[0];
         bool playerShown = HudSettings.Instance.MasterHudVisible && NoteRenderer.ShowStrumlines &&
-                           !(NoteRenderer.HidePlayerStrumline && !_isMultiplayerMatch) && _notesAlpha > 0.01f;
+                           !(NoteRenderer.HidePlayerStrumline && !_isMultiplayerMatch) && _notesAlpha * GuiArrowsAlpha(0) > 0.01f;
         var (playerLeft, playerRight) = player.LaneSpan();
 
         for (int i = 1; i < _noteRenderers.Count; i++)
@@ -186,7 +186,7 @@ public partial class Game1
                 : Math.Max(0f, _stageStrumNear[i] - nearStep);
 
             float baseAlpha = i == 1 ? GetOpponentStrumlineAlpha() : _notesAlpha;
-            r.Alpha = baseAlpha * _stageStrumFade[i] * MathHelper.Lerp(1f, StageStrumNearPlayerAlpha, _stageStrumNear[i]);
+            r.Alpha = baseAlpha * GuiArrowsAlpha(i) * _stageStrumFade[i] * MathHelper.Lerp(1f, StageStrumNearPlayerAlpha, _stageStrumNear[i]);
         }
     }
 

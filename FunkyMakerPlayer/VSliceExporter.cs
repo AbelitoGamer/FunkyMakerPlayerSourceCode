@@ -2691,7 +2691,12 @@ public static class VSliceExporter
             }
 
             case "GUI":
-                chartEvents.Add(new ChartEv(tMs, "FmmEvent", new { kind = "gui", val = p.Value ?? p.VisibleBool ?? true }));
+                if (p.PlayerArrows != null || p.EnemyArrows != null || p.HealthBar != null)
+                    // Current FMM format: each part on its own (shown/hidden at once; the transition is not exported)
+                    chartEvents.Add(new ChartEv(tMs, "FmmEvent", new { kind = "gui", val = true, parts = true,
+                        p = p.PlayerArrows ?? true, e = p.EnemyArrows ?? true, h = p.HealthBar ?? true }));
+                else
+                    chartEvents.Add(new ChartEv(tMs, "FmmEvent", new { kind = "gui", val = p.Value ?? p.VisibleBool ?? true }));
                 break;
 
             case "BarIconChange":
@@ -4015,16 +4020,21 @@ class {{clsName}} extends Stage {
   }
 
   function setGuiVisible(vis:Bool):Void {
+    setGuiParts(vis, vis, vis);
+  }
+
+  // FMM GUI event, current format: player arrows (J), enemy arrows (E), health bar (+ icons, score)
+  function setGuiParts(player:Bool, enemy:Bool, bar:Bool):Void {
     var ps = PlayState.instance;
     if (ps == null) return;
-    try { if (ps.playerStrumline != null) ps.playerStrumline.visible = vis; } catch (e:Dynamic) {}
-    try { if (ps.opponentStrumline != null) ps.opponentStrumline.visible = vis; } catch (e:Dynamic) {}
-    try { if (ps.healthBar != null) ps.healthBar.visible = vis; } catch (e:Dynamic) {}
-    try { if (ps.healthBarBG != null) ps.healthBarBG.visible = vis; } catch (e:Dynamic) {}
-    try { if (ps.iconP1 != null) ps.iconP1.visible = vis; } catch (e:Dynamic) {}
-    try { if (ps.iconP2 != null) ps.iconP2.visible = vis; } catch (e:Dynamic) {}
-    try { if (ps.scoreText != null) ps.scoreText.visible = vis; } catch (e:Dynamic) {}
-    try { if (ps.comboPopUps != null) ps.comboPopUps.visible = vis; } catch (e:Dynamic) {}
+    try { if (ps.playerStrumline != null) ps.playerStrumline.visible = player; } catch (e:Dynamic) {}
+    try { if (ps.opponentStrumline != null) ps.opponentStrumline.visible = enemy; } catch (e:Dynamic) {}
+    try { if (ps.healthBar != null) ps.healthBar.visible = bar; } catch (e:Dynamic) {}
+    try { if (ps.healthBarBG != null) ps.healthBarBG.visible = bar; } catch (e:Dynamic) {}
+    try { if (ps.iconP1 != null) ps.iconP1.visible = bar; } catch (e:Dynamic) {}
+    try { if (ps.iconP2 != null) ps.iconP2.visible = bar; } catch (e:Dynamic) {}
+    try { if (ps.scoreText != null) ps.scoreText.visible = bar; } catch (e:Dynamic) {}
+    try { if (ps.comboPopUps != null) ps.comboPopUps.visible = player; } catch (e:Dynamic) {}
   }
 
   function applyInitialState():Void {
@@ -4387,7 +4397,8 @@ class {{clsName}} extends Stage {
       return;
     }
     if (kind == 'gui') {
-      setGuiVisible(v.val == true);
+      if (v.parts == true) setGuiParts(v.p == true, v.e == true, v.h == true);
+      else setGuiVisible(v.val == true);
       return;
     }
     if (kind == 'health') {

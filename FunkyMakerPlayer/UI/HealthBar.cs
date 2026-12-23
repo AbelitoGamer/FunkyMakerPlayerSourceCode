@@ -86,8 +86,13 @@ public class HealthBar
     /// <summary>
     /// Draws the health bar with gradient fill and animated icons.
     /// </summary>
+    /// <summary>Opacity of the whole bar and its icons (FMM GUI event "Barra de vida visible").</summary>
+    public float Alpha = 1f;
+
     public void Draw(int screenHeight, bool downscroll)
     {
+        if (Alpha <= 0.001f) return;
+
         // Get HUD settings (adjust for downscroll if needed)
         var hudSettings = downscroll 
             ? HudSettings.Instance.GetDownscrollAdjusted(screenHeight) 
@@ -221,10 +226,13 @@ public class HealthBar
     
     // ── Helper Methods ────────────────────────────────────────────────────────
     
+    /// <summary>Applies <see cref="Alpha"/> to the alpha channel only (the HUD batch is non-premultiplied).</summary>
+    private Color Faded(Color c) => Alpha >= 1f ? c : new Color(c.R, c.G, c.B, (byte)(c.A * Alpha));
+
     private void DrawRect(int x, int y, int w, int h, Color color)
     {
         if (w <= 0 || h <= 0) return;
-        _spriteBatch.Draw(_pixel, new Rectangle(x, y, w, h), color);
+        _spriteBatch.Draw(_pixel, new Rectangle(x, y, w, h), Faded(color));
     }
     
     private void DrawIcon(SpriteAnimator? anim, int destX, int destY, int size, bool flipX, float bounceScale)
@@ -247,6 +255,6 @@ public class HealthBar
                                  (int)(src.Width * scale), (int)(src.Height * scale));
         var fx = flipX ? SpriteEffects.FlipHorizontally : SpriteEffects.None;
         
-        _spriteBatch.Draw(tex, dest, src, Color.White, 0f, Vector2.Zero, fx, 0f);
+        _spriteBatch.Draw(tex, dest, src, Faded(Color.White), 0f, Vector2.Zero, fx, 0f);
     }
 }
